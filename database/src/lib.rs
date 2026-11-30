@@ -194,6 +194,20 @@ fn init_schema(conn: &DatabaseConnection) -> Result<(), Box<dyn std::error::Erro
         (),
     )?;
 
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS article_comments (
+            row_id INTEGER PRIMARY KEY AUTO_INCREMENT,
+            id TEXT NOT NULL,
+            article_slug TEXT NOT NULL,
+            author_name TEXT NOT NULL,
+            author_email TEXT NOT NULL,
+            body TEXT NOT NULL,
+            approved INTEGER NOT NULL,
+            created_at TEXT NOT NULL
+        )",
+        (),
+    )?;
+
     seed_initial_data(conn)?;
 
     Ok(())
