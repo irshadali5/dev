@@ -307,3 +307,36 @@ impl MarkdownService {
     }
 }
 
+#[cfg(test)]
+mod fuzz_tests {
+    use super::*;
+
+    fn next_u64(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    }
+
+    #[test]
+    fn fuzz_markdown_never_panics() {
+        let mut rng = 0x9e37_79b9_7f4a_7c15u64;
+        let tokens = [
+            "# ", "## ", "### ", "```rust\n", "```\n", "> [!NOTE]\n", "> [!WARNING]\n",
+            "**", "*", "`", "[", "](https://example.com)", "- [x] ", "| a | b |\n|---|---|\n",
+            "~~", "\n\n", "<script>", "&amp;", "🚀", "fn main() {}",
+        ];
+        for _ in 0..1000 {
+            let len = (next_u64(&mut rng) % 32) as usize;
+            let mut input = String::new();
+            for _ in 0..len {
+                let idx = (next_u64(&mut rng) as usize) % tokens.len();
+                input.push_str(tokens[idx]);
+            }
+            let _html = MarkdownService::parse_to_html(&input);
+            let (_ext, _toc, mins) = MarkdownService::parse_markdown_extended(&input);
+            assert!(mins >= 1);
+        }
+    }
+}
+
