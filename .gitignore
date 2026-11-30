@@ -35,6 +35,9 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 
 # Rust
 /target
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/
 Cargo.lock
 
 # Database runtime data & search index
