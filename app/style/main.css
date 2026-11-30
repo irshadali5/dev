@@ -849,6 +849,36 @@ h1:hover .heading-anchor, h2:hover .heading-anchor, h3:hover .heading-anchor, h4
 .callout-important { border-left-color: #8b5cf6; background: rgba(139, 92, 246, 0.06); }
 .callout-important .callout-badge { background: rgba(139, 92, 246, 0.15); color: #8b5cf6; }
 
+/* GitHub-Flavored Markdown (GFM) Tables, Strikethrough & Tasklists */
+.prose table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 1.5rem 0;
+    font-size: 0.92rem;
+    overflow-x: auto;
+    display: block;
+}
+.prose th, .prose td {
+    border: 1px solid var(--border);
+    padding: 0.6rem 0.85rem;
+    text-align: left;
+}
+.prose th {
+    background: var(--bg-secondary);
+    font-weight: 600;
+}
+.prose tr:nth-child(even) td {
+    background: rgba(148, 163, 184, 0.04);
+}
+.prose del {
+    opacity: 0.65;
+    text-decoration: line-through;
+}
+.prose input[type="checkbox"] {
+    margin-right: 0.5rem;
+    accent-color: var(--accent);
+}
+
 /* ============================================================
    RESUME & PRINT STYLES
    ============================================================ */
