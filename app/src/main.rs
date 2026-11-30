@@ -7,10 +7,20 @@ async fn main() {
     use app::server;
     use ui::App;
 
-    // Initialize tracing
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
+    // Initialize tracing (supports LOG_FORMAT=json for compact/non-ANSI production logs)
+    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    if std::env::var("LOG_FORMAT").ok().as_deref() == Some("json") {
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .compact()
+            .with_env_filter(env_filter)
+            .init();
+    } else {
+        tracing_subscriber::fmt()
+            .with_env_filter(env_filter)
+            .init();
+    }
 
     // Load .env file
     dotenvy::dotenv().ok();
@@ -77,14 +87,18 @@ async fn main() {
     let app = Router::new()
         .route("/api/*fn_name", axum::routing::get({
             let conn = conn.clone();
+            let search_service = search_service.clone();
             move |req: axum::http::Request<axum::body::Body>| leptos_axum::handle_server_fns_with_context(move || {
                 provide_context(conn.clone());
+                provide_context(search_service.clone());
             }, req)
         }))
         .route("/api/*fn_name", axum::routing::post({
             let conn = conn.clone();
+            let search_service = search_service.clone();
             move |req: axum::http::Request<axum::body::Body>| leptos_axum::handle_server_fns_with_context(move || {
                 provide_context(conn.clone());
+                provide_context(search_service.clone());
             }, req)
         }))
         .route("/rss.xml", axum::routing::get(server::rss_handler))
@@ -96,6 +110,7 @@ async fn main() {
         .route("/robots.txt", axum::routing::get(server::robots_handler))
         .route("/manifest.json", axum::routing::get(server::manifest_handler))
         .route("/api/og", axum::routing::get(server::og_image_handler))
+        .route("/unsubscribe", axum::routing::get(server::unsubscribe_handler))
         .route("/healthz", axum::routing::get({
             let conn = conn.clone();
             move || server::health_check_handler(axum::extract::State(conn.clone()))
@@ -115,8 +130,10 @@ async fn main() {
         .nest_service("/media", tower_http::services::ServeDir::new("content/assets"))
         .leptos_routes_with_context(&leptos_options, routes, {
             let conn = conn.clone();
+            let search_service = search_service.clone();
             move || {
                 provide_context(conn.clone());
+                provide_context(search_service.clone());
             }
         }, App)
         .fallback(server::file_and_error_handler)
@@ -140,6 +157,7 @@ async fn main() {
             axum::http::header::HeaderName::from_static("permissions-policy"),
             axum::http::HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
         ))
+        .layer(axum::middleware::from_fn(server::http_metrics_middleware))
         .layer(tower_http::trace::TraceLayer::new_for_http());
 
     tracing::info!("listening on http://{}", &addr);
