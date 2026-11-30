@@ -1,0 +1,163 @@
+use leptos::*;
+use leptos_meta::*;
+
+#[component]
+pub fn ToolsPage() -> impl IntoView {
+    let (concurrency, set_concurrency) = create_signal(64i32);
+    let (avg_latency_ms, set_avg_latency_ms) = create_signal(5.0f64);
+
+    let latencies = vec![
+        ("L1 Cache Reference", 0.5, "0.5 ns", "0.5 seconds", "Fastest CPU register/cache access"),
+        ("Branch Mispredict", 5.0, "5 ns", "5 seconds", "CPU pipeline stall & flush"),
+        ("L2 Cache Reference", 7.0, "7 ns", "7 seconds", "14x slower than L1 cache"),
+        ("Mutex Lock / Unlock", 25.0, "25 ns", "25 seconds", "OS synchronization overhead"),
+        ("Main Memory Reference", 100.0, "100 ns", "1.6 minutes", "DRAM bus latency"),
+        ("Snappy/Zstd Compress 1KB", 2_000.0, "2 µs", "33 minutes", "In-memory streaming compression"),
+        ("Send 1KB over 1Gbps Network", 10_000.0, "10 µs", "2.7 hours", "Local gigabit network transmission"),
+        ("SSD NVMe Random Read", 150_000.0, "150 µs", "1.7 days", "Flash memory controller latency"),
+        ("Read 1MB Sequentially Memory", 250_000.0, "250 µs", "2.9 days", "High-bandwidth DDR memory copy"),
+        ("Round Trip in Same Datacenter", 500_000.0, "500 µs", "5.8 days", "Switched local datacenter rack RTT"),
+        ("Read 1MB Sequentially from SSD", 1_000_000.0, "1 ms", "11.6 days", "Sequential PCIe NVMe disk read"),
+        ("Send Packet SF to NY (Cross-US)", 40_000_000.0, "40 ms", "1.3 years", "Speed-of-light fiber optic transit"),
+        ("Send Packet CA to Netherlands & back", 150_000_000.0, "150 ms", "4.8 years", "Intercontinental undersea cable"),
+    ];
+
+    let calc_qps = move || {
+        let conc = concurrency.get() as f64;
+        let lat_sec = avg_latency_ms.get() / 1000.0;
+        if lat_sec > 0.0 {
+            (conc / lat_sec).round() as u64
+        } else {
+            0
+        }
+    };
+
+    let profile_res = use_context::<Resource<(), domain::models::SiteProfile>>();
+
+    view! {
+        <Title text=move || {
+            let name = profile_res.and_then(|r| r.get()).map(|p| p.short_name).unwrap_or_else(|| "Dev".to_string());
+            format!("Systems Engineering Tools & Benchmarks - {}", name)
+        }/>
+        <Meta name="description" content="Interactive latency numbers every programmer should know, human-scale time visualizer, and Little's Law throughput calculator."/>
+        
+        <div class="page-section container animate-fade-in" style="max-width: 1000px; padding-top: 2rem;">
+            <div class="section-header" style="text-align: left; margin-bottom: 2.5rem;">
+                <span class="section-label">"Systems Benchmarks & Tools"</span>
+                <h1 class="page-title" style="margin-bottom: 0.5rem;">"Latency Numbers Every Programmer Should Know"</h1>
+                <p class="section-subtitle" style="margin: 0;">
+                    "Interactive systems engineering metrics, human-time analogies, and throughput capacity sizing."
+                </p>
+            </div>
+
+            <div class="glass-panel" style="padding: 2rem; margin-bottom: 2.5rem; border-radius: var(--radius-lg);">
+                <div style="margin-bottom: 1.5rem;">
+                    <h2 style="font-size: 1.25rem; font-weight: 700; color: var(--text-main); margin-bottom: 0.25rem;">
+                        "⏱️ The Human Scale Analogy"
+                    </h2>
+                    <p style="font-size: 0.9rem; color: var(--text-secondary); margin: 0;">
+                        "If 1 CPU cycle (0.5 ns) took exactly 1 second in human perception, how long would other computer operations take?"
+                    </p>
+                </div>
+
+                <div class="latency-list" style="display: flex; flex-direction: column; gap: 0.85rem;">
+                    {latencies.into_iter().map(|(name, ns, raw_str, human_str, desc): (&str, f64, &str, &str, &str)| {
+                        let log_val = ns.log10();
+                        let min_log = (0.5f64).log10();
+                        let max_log = (150_000_000.0f64).log10();
+                        let pct = ((log_val - min_log) / (max_log - min_log) * 100.0).clamp(3.0, 100.0);
+
+                        view! {
+                            <div style="background: rgba(255, 255, 255, 0.02); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 1rem;">
+                                <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 0.5rem; flex-wrap: wrap; gap: 0.5rem;">
+                                    <div>
+                                        <span style="font-weight: 600; color: var(--text-main); font-size: 0.95rem;">{name}</span>
+                                        <span style="display: block; font-size: 0.8rem; color: var(--text-tertiary);">{desc}</span>
+                                    </div>
+                                    <div style="text-align: right;">
+                                        <span class="tag" style="font-family: var(--font-mono); font-weight: bold; background: rgba(59, 130, 246, 0.15); color: var(--accent);">{raw_str}</span>
+                                        <span style="display: block; font-size: 0.85rem; font-weight: 600; color: #f59e0b; margin-top: 2px;">
+                                            "≈ " {human_str}
+                                        </span>
+                                    </div>
+                                </div>
+                                <div style="width: 100%; height: 6px; background: var(--bg-tertiary); border-radius: 3px; overflow: hidden;">
+                                    <div style=format!("width: {}%; height: 100%; background: linear-gradient(90deg, #3b82f6, #8b5cf6, #ef4444); border-radius: 3px;", pct)></div>
+                                </div>
+                            </div>
+                        }
+                    }).collect_view()}
+                </div>
+            </div>
+
+            <div class="glass-panel" style="padding: 2rem; border-radius: var(--radius-lg);">
+                <div class="section-header" style="text-align: left; margin-bottom: 1.5rem;">
+                    <span class="section-label">"Capacity Planning"</span>
+                    <h2 style="font-size: 1.25rem; font-weight: 700; color: var(--text-main); margin-bottom: 0.25rem;">
+                        "⚡ Throughput & Concurrency Sizer (Little's Law)"
+                    </h2>
+                    <p style="font-size: 0.9rem; color: var(--text-secondary); margin: 0;">
+                        "Estimate maximum theoretical requests per second (QPS) based on concurrent worker threads and service latency."
+                    </p>
+                </div>
+
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1.5rem; margin-bottom: 1.5rem;">
+                    <div>
+                        <label style="display: block; font-weight: 600; font-size: 0.85rem; margin-bottom: 0.5rem; color: var(--text-secondary);">
+                            "Concurrent Worker Tasks / Connections: " <span style="color: var(--accent); font-weight: bold;">{move || concurrency.get()}</span>
+                        </label>
+                        <input 
+                            type="range" 
+                            min="1" 
+                            max="1024" 
+                            step="1" 
+                            style="width: 100%;"
+                            prop:value=concurrency
+                            on:input=move |ev| {
+                                if let Ok(val) = event_target_value(&ev).parse::<i32>() {
+                                    set_concurrency.set(val);
+                                }
+                            }
+                        />
+                    </div>
+
+                    <div>
+                        <label style="display: block; font-weight: 600; font-size: 0.85rem; margin-bottom: 0.5rem; color: var(--text-secondary);">
+                            "Average Request Latency (ms): " <span style="color: var(--accent); font-weight: bold;">{move || format!("{:.1} ms", avg_latency_ms.get())}</span>
+                        </label>
+                        <input 
+                            type="range" 
+                            min="0.5" 
+                            max="500.0" 
+                            step="0.5" 
+                            style="width: 100%;"
+                            prop:value=avg_latency_ms
+                            on:input=move |ev| {
+                                if let Ok(val) = event_target_value(&ev).parse::<f64>() {
+                                    set_avg_latency_ms.set(val);
+                                }
+                            }
+                        />
+                    </div>
+                </div>
+
+                <div style="background: rgba(59, 130, 246, 0.1); border: 1px solid rgba(59, 130, 246, 0.3); border-radius: var(--radius-md); padding: 1.5rem; display: flex; justify-content: space-around; align-items: center; flex-wrap: wrap; gap: 1rem; text-align: center;">
+                    <div>
+                        <span style="display: block; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-tertiary);">"Theoretical Maximum"</span>
+                        <span style="font-size: 2.25rem; font-weight: 800; color: var(--accent); font-family: var(--font-mono);">
+                            {move || format!("{} QPS", calc_qps())}
+                        </span>
+                    </div>
+
+                    <div>
+                        <span style="display: block; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-tertiary);">"Estimated Saturation"</span>
+                        <span style="font-size: 1.1rem; font-weight: 600; color: var(--text-main);">
+                            {move || if avg_latency_ms.get() < 2.0 { "⚡ In-Memory / CPU Bound" } else if avg_latency_ms.get() < 20.0 { "💾 Disk / Fast Database I/O" } else { "🌐 Network / Microservice Bound" }}
+                        </span>
+                    </div>
+                </div>
+            </div>
+        </div>
+    }
+}
+
