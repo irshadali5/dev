@@ -50,5 +50,6 @@ content/.search_index/
 /deploy/content/
 /deploy/data/
 /deploy/dev_site.db
+/backups/
 
 
