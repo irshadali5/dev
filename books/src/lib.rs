@@ -79,4 +79,28 @@ mod tests {
         assert!(md.contains("Hello **world** and `rust`."));
         assert!(md.contains("```rust\nfn main() {}\n```"));
     }
+
+    #[test]
+    fn fuzz_html_to_markdown_never_panics() {
+        let mut state = 0x517c_c1b7_2722_0a95u64;
+        let frags = [
+            "<h1>", "</h1>", "<p>", "</p>", "<strong>", "</strong>", "<code>", "</code>",
+            "<pre><code class=\"language-rust\">", "</code></pre>", "<a href=\"x\">", "</a>",
+            "<ul><li>", "</li></ul>", "<br/>", "<div>", "</div>", "hello ", "\n", "<>",
+        ];
+        for _ in 0..1000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let len = (state % 32) as usize;
+            let mut html = String::new();
+            for _ in 0..len {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                html.push_str(frags[(state as usize) % frags.len()]);
+            }
+            let _ = html_to_markdown(&html);
+        }
+    }
 }
