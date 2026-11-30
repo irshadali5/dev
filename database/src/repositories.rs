@@ -78,6 +78,55 @@ impl UserRepository {
             updated_at: now,
         })
     }
+
+    pub async fn get_user_by_id(&self, id: Uuid) -> DbResult<Option<User>> {
+        let db = self.conn.inner();
+        let query_sql = format!(
+            "SELECT id, email, password_hash, role, created_at, updated_at FROM users WHERE id = '{}' LIMIT 1",
+            id
+        );
+        let mut rows = db.query(&query_sql, ())?;
+        if let Some(row_res) = rows.next() {
+            let row = row_res?;
+            let id_str: String = row.get(0)?;
+            let email: String = row.get(1)?;
+            let password_hash: String = row.get(2)?;
+            let role: String = row.get(3)?;
+            let created_at_str: String = row.get(4)?;
+            let updated_at_str: String = row.get(5)?;
+
+            let uid = Uuid::parse_str(&id_str).unwrap_or(id);
+            let created_at = DateTime::parse_from_rfc3339(&created_at_str)
+                .map(|dt| dt.with_timezone(&Utc))
+                .unwrap_or_else(|_| Utc::now());
+            let updated_at = DateTime::parse_from_rfc3339(&updated_at_str)
+                .map(|dt| dt.with_timezone(&Utc))
+                .unwrap_or_else(|_| Utc::now());
+
+            return Ok(Some(User {
+                id: uid,
+                email,
+                password_hash,
+                role,
+                created_at,
+                updated_at,
+            }));
+        }
+        Ok(None)
+    }
+
+    pub async fn update_password_hash(&self, id: Uuid, password_hash: &str) -> DbResult<()> {
+        let db = self.conn.inner();
+        let now_str = Utc::now().to_rfc3339();
+        let sql = format!(
+            "UPDATE users SET password_hash = '{}', updated_at = '{}' WHERE id = '{}'",
+            password_hash.replace('\'', "''"),
+            now_str,
+            id
+        );
+        db.execute(&sql, ())?;
+        Ok(())
+    }
 }
 
 pub struct ArticleRepository {
@@ -90,11 +139,21 @@ impl ArticleRepository {
     }
 
     pub async fn get_published_articles(&self) -> DbResult<Vec<Article>> {
+        self.get_articles_filtered(true).await
+    }
+
+    pub async fn get_all_articles(&self) -> DbResult<Vec<Article>> {
+        self.get_articles_filtered(false).await
+    }
+
+    async fn get_articles_filtered(&self, published_only: bool) -> DbResult<Vec<Article>> {
         let db = self.conn.inner();
-        let rows = db.query(
-            "SELECT id, slug, title, description, body, published, author_id, created_at, updated_at, tags FROM articles WHERE published = 1 ORDER BY created_at DESC",
-            (),
-        )?;
+        let sql = if published_only {
+            "SELECT id, slug, title, description, body, published, author_id, created_at, updated_at, tags FROM articles WHERE published = 1 ORDER BY created_at DESC"
+        } else {
+            "SELECT id, slug, title, description, body, published, author_id, created_at, updated_at, tags FROM articles ORDER BY created_at DESC"
+        };
+        let rows = db.query(sql, ())?;
 
         let mut articles = Vec::new();
         for row_res in rows {
@@ -893,6 +952,17 @@ impl NewsletterRepository {
         })
     }
 
+    pub async fn unsubscribe(&self, email: &str) -> DbResult<bool> {
+        let db = self.conn.inner();
+        let clean_email = email.trim().to_lowercase();
+        let sql = format!(
+            "UPDATE newsletter_subscribers SET is_active = 0 WHERE email = '{}'",
+            clean_email.replace('\'', "''")
+        );
+        db.execute(&sql, ())?;
+        Ok(true)
+    }
+
     pub async fn get_subscribers(&self) -> DbResult<Vec<NewsletterSubscriber>> {
         let db = self.conn.inner();
         let rows = db.query(
@@ -992,6 +1062,122 @@ impl AnalyticsRepository {
             total += count as u64;
         }
         Ok(total)
+    }
+}
+
+pub struct CommentRepository {
+    conn: DatabaseConnection,
+}
+
+impl CommentRepository {
+    pub fn new(conn: DatabaseConnection) -> Self {
+        Self { conn }
+    }
+
+    pub async fn add_comment(
+        &self,
+        article_slug: &str,
+        author_name: &str,
+        author_email: &str,
+        body: &str,
+    ) -> DbResult<domain::models::ArticleComment> {
+        let db = self.conn.inner();
+        let id = Uuid::new_v4().to_string();
+        let created_at = Utc::now();
+        let created_str = created_at.to_rfc3339();
+        let sql = format!(
+            "INSERT INTO article_comments (id, article_slug, author_name, author_email, body, approved, created_at) VALUES ('{}', '{}', '{}', '{}', '{}', 0, '{}')",
+            id,
+            article_slug.replace('\'', "''"),
+            author_name.replace('\'', "''"),
+            author_email.replace('\'', "''"),
+            body.replace('\'', "''"),
+            created_str
+        );
+        db.execute(&sql, ())?;
+        Ok(domain::models::ArticleComment {
+            id,
+            article_slug: article_slug.to_string(),
+            author_name: author_name.to_string(),
+            author_email: author_email.to_string(),
+            body: body.to_string(),
+            approved: false,
+            created_at,
+        })
+    }
+
+    fn parse_comment_row(row: &stoolap::ResultRow) -> DbResult<domain::models::ArticleComment> {
+        let id: String = row.get(0)?;
+        let article_slug: String = row.get(1)?;
+        let author_name: String = row.get(2)?;
+        let author_email: String = row.get(3)?;
+        let body: String = row.get(4)?;
+        let approved_int: i64 = row.get(5)?;
+        let created_str: String = row.get(6)?;
+        let created_at = chrono::DateTime::parse_from_rfc3339(&created_str)
+            .map(|dt| dt.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
+        Ok(domain::models::ArticleComment {
+            id,
+            article_slug,
+            author_name,
+            author_email,
+            body,
+            approved: approved_int != 0,
+            created_at,
+        })
+    }
+
+    pub async fn get_approved_comments(
+        &self,
+        article_slug: &str,
+    ) -> DbResult<Vec<domain::models::ArticleComment>> {
+        let db = self.conn.inner();
+        let sql = format!(
+            "SELECT id, article_slug, author_name, author_email, body, approved, created_at FROM article_comments WHERE article_slug = '{}' AND approved = 1 ORDER BY row_id ASC",
+            article_slug.replace('\'', "''")
+        );
+        let rows = db.query(&sql, ())?;
+        let mut comments = Vec::new();
+        for row_res in rows {
+            let row = row_res?;
+            comments.push(Self::parse_comment_row(&row)?);
+        }
+        Ok(comments)
+    }
+
+    pub async fn get_all_comments(&self) -> DbResult<Vec<domain::models::ArticleComment>> {
+        let db = self.conn.inner();
+        let rows = db.query(
+            "SELECT id, article_slug, author_name, author_email, body, approved, created_at FROM article_comments ORDER BY row_id DESC",
+            (),
+        )?;
+        let mut comments = Vec::new();
+        for row_res in rows {
+            let row = row_res?;
+            comments.push(Self::parse_comment_row(&row)?);
+        }
+        Ok(comments)
+    }
+
+    pub async fn approve_comment(&self, id: &str) -> DbResult<()> {
+        let db = self.conn.inner();
+        let sql = format!(
+            "UPDATE article_comments SET approved = 1 WHERE id = '{}'",
+            id.replace('\'', "''")
+        );
+        db.execute(&sql, ())?;
+        Ok(())
+    }
+
+    pub async fn delete_comment(&self, id: &str) -> DbResult<()> {
+        let db = self.conn.inner();
+        let sql = format!(
+            "DELETE FROM article_comments WHERE id = '{}'",
+            id.replace('\'', "''")
+        );
+        db.execute(&sql, ())?;
+        Ok(())
     }
 }
 
