@@ -39,6 +39,13 @@ enum Commands {
         #[arg(long)]
         systemd: bool,
     },
+    /// Create a compressed .tar.gz backup of the Stoolap DB and content/
+    Backup {
+        #[arg(long, default_value = "backups")]
+        out_dir: PathBuf,
+        #[arg(long, default_value_t = 5)]
+        keep: usize,
+    },
 }
 
 fn main() {
@@ -69,6 +76,7 @@ fn main() {
             let target_dir = target_dir.or_else(|| env::var("TARGET_DIR").ok());
             run_setup(&domain, &user, target_dir.as_deref(), &bundle_dir, systemd)
         }
+        Commands::Backup { out_dir, keep } => run_backup(&root, &out_dir, keep),
     };
 
     if let Err(err) = res {
@@ -449,6 +457,79 @@ fn run_setup(
     Ok(())
 }
 
+fn run_backup(root: &Path, out_dir: &Path, keep: usize) -> Result<(), String> {
+    let env_path = root.join(".env");
+    if env_path.exists() {
+        let _ = dotenvy::from_path(&env_path);
+    }
+
+    let db_rel = env::var("STOOLAP_DB_PATH").unwrap_or_else(|_| "data/dev_site.stoolap".to_string());
+    let db_path = if Path::new(&db_rel).is_absolute() {
+        PathBuf::from(&db_rel)
+    } else {
+        root.join(&db_rel)
+    };
+    let content_dir = root.join("content");
+
+    let staging = env::temp_dir().join(format!("xtask_backup_stage_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&staging);
+    fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+
+    if db_path.exists() {
+        if db_path.is_dir() {
+            copy_dir_recursive(&db_path, &staging.join("db"))?;
+        } else if db_path.is_file() {
+            fs::copy(&db_path, staging.join("db_file")).map_err(|e| e.to_string())?;
+        }
+    }
+    if content_dir.exists() {
+        copy_dir_recursive(&content_dir, &staging.join("content"))?;
+    }
+
+    let archive = create_tar_gz(&staging)?;
+    let _ = fs::remove_dir_all(&staging);
+
+    let dest_dir = if out_dir.is_absolute() {
+        out_dir.to_path_buf()
+    } else {
+        root.join(out_dir)
+    };
+    fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
+
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let out_file = dest_dir.join(format!("backup-{stamp}.tar.gz"));
+    fs::write(&out_file, archive).map_err(|e| format!("write {}: {e}", out_file.display()))?;
+    println!("Backup written to {}", out_file.display());
+
+    prune_old_backups(&dest_dir, keep)?;
+    Ok(())
+}
+
+fn prune_old_backups(dir: &Path, keep: usize) -> Result<(), String> {
+    if keep == 0 {
+        return Ok(());
+    }
+    let mut files: Vec<PathBuf> = fs::read_dir(dir)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.file_name()
+                    .and_then(|s| s.to_str())
+                    .map(|n| n.starts_with("backup-") && n.ends_with(".tar.gz"))
+                    .unwrap_or(false)
+        })
+        .collect();
+    files.sort();
+    if files.len() > keep {
+        for old in &files[..files.len() - keep] {
+            let _ = fs::remove_file(old);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -467,6 +548,20 @@ mod tests {
         fs::write(dir.join("sub/hello.txt"), b"hello rust tar").unwrap();
         let gz = create_tar_gz(&dir).unwrap();
         assert!(gz.starts_with(&[0x1f, 0x8b]));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_prune_old_backups() {
+        let dir = env::temp_dir().join("xtask_prune_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for i in 1..=4 {
+            fs::write(dir.join(format!("backup-2026120{i}-000000.tar.gz")), b"x").unwrap();
+        }
+        prune_old_backups(&dir, 2).unwrap();
+        let remaining: Vec<_> = fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(remaining.len(), 2);
         let _ = fs::remove_dir_all(&dir);
     }
 }
