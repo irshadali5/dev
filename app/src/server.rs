@@ -438,6 +438,40 @@ pub fn get_uptime_secs() -> u64 {
     START_TIME.get().map(|t| t.elapsed().as_secs()).unwrap_or(0)
 }
 
+#[derive(Deserialize)]
+pub struct UnsubscribeParams {
+    pub email: Option<String>,
+}
+
+pub async fn unsubscribe_handler(
+    Extension(conn): Extension<DatabaseConnection>,
+    axum::extract::Query(params): axum::extract::Query<UnsubscribeParams>,
+) -> impl axum::response::IntoResponse {
+    use database::repositories::NewsletterRepository;
+
+    let Some(email) = params.email.filter(|e| e.contains('@')) else {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            [("Content-Type", "text/html; charset=utf-8")],
+            "<h1>Invalid unsubscribe link</h1><p>Missing valid email parameter.</p>".to_string(),
+        );
+    };
+
+    let repo = NewsletterRepository::new(conn);
+    match repo.unsubscribe(&email).await {
+        Ok(_) => (
+            axum::http::StatusCode::OK,
+            [("Content-Type", "text/html; charset=utf-8")],
+            format!("<h1>Unsubscribed</h1><p>{} has been unsubscribed from future updates.</p>", email.replace('<', "&lt;").replace('>', "&gt;")),
+        ),
+        Err(_) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            [("Content-Type", "text/html; charset=utf-8")],
+            "<h1>Error</h1><p>Unable to process unsubscribe request.</p>".to_string(),
+        ),
+    }
+}
+
 pub async fn health_check_handler(
     axum::extract::State(conn): axum::extract::State<database::DatabaseConnection>,
 ) -> impl axum::response::IntoResponse {
@@ -476,11 +510,50 @@ pub async fn health_check_handler(
     )
 }
 
+static HTTP_REQUESTS_TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static HTTP_REQUESTS_5XX_TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static HTTP_DURATION_MICROS_SUM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub async fn http_metrics_middleware(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use std::sync::atomic::Ordering;
+    let start = std::time::Instant::now();
+    let req_id = req
+        .headers()
+        .get("x-request-id")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| {
+            let seq = HTTP_REQUESTS_TOTAL.load(Ordering::Relaxed) + 1;
+            format!("req-{}-{}", get_uptime_secs(), seq)
+        });
+
+    let mut resp = next.run(req).await;
+    let elapsed_us = start.elapsed().as_micros() as u64;
+
+    HTTP_REQUESTS_TOTAL.fetch_add(1, Ordering::Relaxed);
+    HTTP_DURATION_MICROS_SUM.fetch_add(elapsed_us, Ordering::Relaxed);
+    if resp.status().is_server_error() {
+        HTTP_REQUESTS_5XX_TOTAL.fetch_add(1, Ordering::Relaxed);
+    }
+
+    if let Ok(val) = axum::http::HeaderValue::from_str(&req_id) {
+        resp.headers_mut().insert("x-request-id", val);
+    }
+    resp
+}
+
 pub async fn metrics_handler(
     axum::extract::State(conn): axum::extract::State<database::DatabaseConnection>,
 ) -> impl axum::response::IntoResponse {
+    use std::sync::atomic::Ordering;
     let uptime = get_uptime_secs();
     let db_status = if conn.inner().execute("SELECT 1", ()).is_ok() { 1 } else { 0 };
+    let total_reqs = HTTP_REQUESTS_TOTAL.load(Ordering::Relaxed);
+    let total_5xx = HTTP_REQUESTS_5XX_TOTAL.load(Ordering::Relaxed);
+    let duration_us = HTTP_DURATION_MICROS_SUM.load(Ordering::Relaxed);
 
     let metrics = format!(
         "# HELP app_uptime_seconds Total application uptime in seconds.\n\
@@ -488,8 +561,17 @@ pub async fn metrics_handler(
          app_uptime_seconds {}\n\n\
          # HELP db_engine_status Stoolap embedded database engine status (1=up, 0=down).\n\
          # TYPE db_engine_status gauge\n\
-         db_engine_status{{engine=\"stoolap\"}} {}\n",
-        uptime, db_status
+         db_engine_status{{engine=\"stoolap\"}} {}\n\n\
+         # HELP http_requests_total Total HTTP requests handled.\n\
+         # TYPE http_requests_total counter\n\
+         http_requests_total {}\n\n\
+         # HELP http_requests_5xx_total Total HTTP 5xx responses.\n\
+         # TYPE http_requests_5xx_total counter\n\
+         http_requests_5xx_total {}\n\n\
+         # HELP http_request_duration_micros_sum Cumulative HTTP request latency in microseconds.\n\
+         # TYPE http_request_duration_micros_sum counter\n\
+         http_request_duration_micros_sum {}\n",
+        uptime, db_status, total_reqs, total_5xx, duration_us
     );
 
     (
@@ -503,14 +585,29 @@ pub async fn metrics_handler(
 // Public REST JSON API v1 Endpoints
 // ==========================================
 
+#[derive(Deserialize)]
+pub struct PaginationParams {
+    pub limit: Option<usize>,
+    pub offset: Option<usize>,
+    pub tag: Option<String>,
+}
+
 pub async fn api_v1_articles_handler(
     Extension(conn): Extension<database::DatabaseConnection>,
+    axum::extract::Query(params): axum::extract::Query<PaginationParams>,
 ) -> impl axum::response::IntoResponse {
-    use database::repositories::ArticleRepository;
-    let repo = ArticleRepository::new(conn);
-    let articles = repo.get_published_articles().await.unwrap_or_default();
+    use articles::service::ArticleService;
+    let service = ArticleService::new(conn);
+    let mut articles = service.get_all_articles().await.unwrap_or_default();
+    if let Some(ref tag) = params.tag {
+        let t_lower = tag.to_lowercase();
+        articles.retain(|a| a.tags.iter().any(|t| t.to_lowercase() == t_lower));
+    }
+    let offset = params.offset.unwrap_or(0);
+    let limit = params.limit.unwrap_or(50).min(100);
+    let paged = articles.into_iter().skip(offset).take(limit);
     
-    let json_articles: Vec<serde_json::Value> = articles.into_iter().map(|a| {
+    let json_articles: Vec<serde_json::Value> = paged.map(|a| {
         serde_json::json!({
             "id": a.id.to_string(),
             "slug": a.slug,
@@ -583,12 +680,20 @@ pub async fn api_v1_article_detail_handler(
 
 pub async fn api_v1_projects_handler(
     Extension(conn): Extension<database::DatabaseConnection>,
+    axum::extract::Query(params): axum::extract::Query<PaginationParams>,
 ) -> impl axum::response::IntoResponse {
-    use database::repositories::ProjectRepository;
-    let repo = ProjectRepository::new(conn);
-    let projects = repo.get_all_projects().await.unwrap_or_default();
+    use portfolio::service::PortfolioService;
+    let service = PortfolioService::new(conn);
+    let mut projects = service.get_all_projects().await.unwrap_or_default();
+    if let Some(ref tag) = params.tag {
+        let t_lower = tag.to_lowercase();
+        projects.retain(|p| p.tags.iter().any(|t| t.to_lowercase() == t_lower));
+    }
+    let offset = params.offset.unwrap_or(0);
+    let limit = params.limit.unwrap_or(50).min(100);
+    let paged = projects.into_iter().skip(offset).take(limit);
 
-    let json_projs: Vec<serde_json::Value> = projects.into_iter().map(|p| {
+    let json_projs: Vec<serde_json::Value> = paged.map(|p| {
         serde_json::json!({
             "id": p.id.to_string(),
             "slug": p.slug,
@@ -596,6 +701,7 @@ pub async fn api_v1_projects_handler(
             "description": p.description,
             "github_url": p.github_url,
             "live_url": p.live_url,
+            "tags": p.tags,
             "url": format!("/projects/{}", p.slug),
         })
     }).collect();
