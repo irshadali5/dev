@@ -206,3 +206,14 @@ pub struct HomeConfig {
     pub terminal_status: String,
     pub terminal_skills: Vec<TerminalSkillLevel>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ArticleComment {
+    pub id: String,
+    pub article_slug: String,
+    pub author_name: String,
+    pub author_email: String,
+    pub body: String,
+    pub approved: bool,
+    pub created_at: DateTime<Utc>,
+}
