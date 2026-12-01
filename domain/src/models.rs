@@ -217,3 +217,15 @@ pub struct ArticleComment {
     pub approved: bool,
     pub created_at: DateTime<Utc>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct SystemOverview {
+    pub total_views: u64,
+    pub unread_messages: usize,
+    pub pending_comments: usize,
+    pub subscribers: usize,
+    pub articles_count: usize,
+    pub projects_count: usize,
+    pub books_count: usize,
+    pub skills_count: usize,
+}
