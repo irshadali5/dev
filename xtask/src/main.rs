@@ -770,7 +770,7 @@ fn format_ron_tags(tags_csv: &str) -> String {
         .split(',')
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
-        .map(|s| format!(""{}"", s.replace('"', "\"")))
+        .map(|s| format!("\"{}\"", s.replace('"', "\\\"")))
         .collect();
     format!("[{}]", items.join(", "))
 }
@@ -790,26 +790,13 @@ fn run_new_article(
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let esc_title = title.replace('"', "\\\"");
+    let esc_desc = description.replace('"', "\\\"");
+    let ron_tags = format_ron_tags(tags);
     let meta = format!(
-        "(
-    slug: "{slug}",
-    title: "{}",
-    description: "{}",
-    published: true,
-    tags: {},
-    created_at: "{today}",
-)
-",
-        title.replace('"', "\""),
-        description.replace('"', "\""),
-        format_ron_tags(tags),
+        "(\n    slug: \"{slug}\",\n    title: \"{esc_title}\",\n    description: \"{esc_desc}\",\n    published: true,\n    tags: {ron_tags},\n    created_at: \"{today}\",\n)\n"
     );
-    let md = format!("# {title}
-
-## Overview
-
-Write your technical deep-dive here.
-");
+    let md = format!("# {title}\n\n## Overview\n\nWrite your technical deep-dive here.\n");
 
     fs::write(dir.join("meta.ron"), meta).map_err(|e| e.to_string())?;
     fs::write(dir.join("article.md"), md).map_err(|e| e.to_string())?;
@@ -835,32 +822,13 @@ fn run_new_project(
     }
 
     let now = chrono::Utc::now().to_rfc3339();
+    let esc_title = title.replace('"', "\\\"");
+    let esc_desc = description.replace('"', "\\\"");
+    let ron_tags = format_ron_tags(tags);
     let ron = format!(
-        "(
-    slug: "{slug}",
-    title: "{}",
-    description: "{}",
-    tags: {},
-    created_at: "{now}",
-    github_url: None,
-    live_url: None,
-    architecture: Some("Describe core architecture"),
-    benchmarks: Some("Add benchmark results"),
-    lessons_learned: Some("Key engineering lessons"),
-)
-",
-        title.replace('"', "\""),
-        description.replace('"', "\""),
-        format_ron_tags(tags),
+        "(\n    slug: \"{slug}\",\n    title: \"{esc_title}\",\n    description: \"{esc_desc}\",\n    tags: {ron_tags},\n    created_at: \"{now}\",\n    github_url: None,\n    live_url: None,\n    architecture: Some(\"Describe core architecture\"),\n    benchmarks: Some(\"Add benchmark results\"),\n    lessons_learned: Some(\"Key engineering lessons\"),\n)\n"
     );
-    let md = format!("# {title}
-
-## Architecture
-
-## Benchmarks
-
-## Lessons Learned
-");
+    let md = format!("# {title}\n\n## Architecture\n\n## Benchmarks\n\n## Lessons Learned\n");
 
     fs::write(&ron_path, ron).map_err(|e| e.to_string())?;
     fs::write(&md_path, md).map_err(|e| e.to_string())?;
