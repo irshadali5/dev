@@ -1,7 +1,7 @@
 use moka::sync::Cache;
 use serde::{de::DeserializeOwned, Serialize};
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 pub struct MemoryCache;
 
@@ -35,13 +35,13 @@ impl MemoryCache {
         Self::string_cache().insert(key, value);
     }
 
-    /// Fast, compact zero-copy binary serialization using Postcard
+    /// Fast, compact binary serialization using Postcard.
     pub fn get_postcard<T: DeserializeOwned>(key: &str) -> Option<T> {
         let bytes = Self::binary_cache().get(key)?;
         postcard::from_bytes(&bytes).ok()
     }
 
-    /// Fast, compact zero-copy binary serialization using Postcard
+    /// Fast, compact binary serialization using Postcard.
     pub fn insert_postcard<T: Serialize>(key: String, value: &T) {
         if let Ok(bytes) = postcard::to_allocvec(value) {
             Self::binary_cache().insert(key, bytes);
@@ -61,37 +61,120 @@ impl MemoryCache {
 
 pub struct RateLimiter;
 
-static RATE_LIMIT_CACHE: OnceLock<Cache<String, (u32, std::time::Instant)>> = OnceLock::new();
+type WindowEntry = Arc<Mutex<(u32, Instant)>>;
+static RATE_LIMIT_CACHE: OnceLock<Cache<String, WindowEntry>> = OnceLock::new();
 
 impl RateLimiter {
-    fn cache() -> &'static Cache<String, (u32, std::time::Instant)> {
+    fn cache() -> &'static Cache<String, WindowEntry> {
         RATE_LIMIT_CACHE.get_or_init(|| {
             Cache::builder()
-                .time_to_live(Duration::from_secs(600))
+                .time_to_live(Duration::from_secs(3600))
                 .max_capacity(10_000)
                 .build()
         })
     }
 
-    /// Fixed-window in-memory rate limiter backed by `moka`.
+    /// Thread-safe fixed-window in-memory rate limiter backed by `moka`.
     /// Returns `true` if the request is allowed, `false` if the limit is exceeded.
     pub fn check(key: &str, max_requests: u32, window_secs: u64) -> bool {
-        let now = std::time::Instant::now();
-        let window = Duration::from_secs(window_secs);
-        let cache = Self::cache();
-
-        if let Some((count, window_start)) = cache.get(key) {
-            if now.duration_since(window_start) < window {
-                if count >= max_requests {
-                    return false;
-                }
-                cache.insert(key.to_string(), (count + 1, window_start));
-                return true;
-            }
+        if max_requests == 0 {
+            return false;
         }
+        let now = Instant::now();
+        let window = Duration::from_secs(window_secs);
+        let entry = Self::cache()
+            .get_with(key.to_string(), || Arc::new(Mutex::new((0u32, now))));
 
-        cache.insert(key.to_string(), (1, now));
+        let mut guard = entry.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if now.duration_since(guard.1) >= window {
+            guard.0 = 1;
+            guard.1 = now;
+            return true;
+        }
+        if guard.0 >= max_requests {
+            return false;
+        }
+        guard.0 += 1;
         true
+    }
+
+    /// Returns remaining requests in the current window for `key`.
+    pub fn remaining(key: &str, max_requests: u32, window_secs: u64) -> u32 {
+        let Some(entry) = Self::cache().get(key) else {
+            return max_requests;
+        };
+        let guard = entry.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if Instant::now().duration_since(guard.1) >= Duration::from_secs(window_secs) {
+            return max_requests;
+        }
+        max_requests.saturating_sub(guard.0)
+    }
+
+    /// Clears the rate-limit window for `key`.
+    pub fn reset(key: &str) {
+        Self::cache().invalidate(key);
+    }
+}
+
+/// Lightweight in-memory circuit breaker to fail fast when external upstream APIs degrade.
+pub struct CircuitBreaker;
+
+#[derive(Debug, Clone)]
+struct CircuitState {
+    consecutive_failures: u32,
+    opened_at: Option<Instant>,
+}
+
+static CIRCUIT_CACHE: OnceLock<Cache<String, Arc<Mutex<CircuitState>>>> = OnceLock::new();
+
+impl CircuitBreaker {
+    fn cache() -> &'static Cache<String, Arc<Mutex<CircuitState>>> {
+        CIRCUIT_CACHE.get_or_init(|| {
+            Cache::builder()
+                .time_to_live(Duration::from_secs(3600))
+                .max_capacity(256)
+                .build()
+        })
+    }
+
+    /// Returns `true` if a call to `service` is allowed; `false` while circuit is open.
+    pub fn allow(service: &str, cooldown_secs: u64) -> bool {
+        let Some(entry) = Self::cache().get(service) else {
+            return true;
+        };
+        let mut guard = entry.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(opened) = guard.opened_at {
+            if Instant::now().duration_since(opened) < Duration::from_secs(cooldown_secs) {
+                return false;
+            }
+            // Half-open: allow probe and reset open timestamp.
+            guard.opened_at = None;
+        }
+        true
+    }
+
+    /// Records a successful upstream response, closing the circuit.
+    pub fn record_success(service: &str) {
+        if let Some(entry) = Self::cache().get(service) {
+            let mut guard = entry.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.consecutive_failures = 0;
+            guard.opened_at = None;
+        }
+    }
+
+    /// Records an upstream failure; opens the circuit once `failure_threshold` is reached.
+    pub fn record_failure(service: &str, failure_threshold: u32) {
+        let entry = Self::cache().get_with(service.to_string(), || {
+            Arc::new(Mutex::new(CircuitState {
+                consecutive_failures: 0,
+                opened_at: None,
+            }))
+        });
+        let mut guard = entry.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.consecutive_failures = guard.consecutive_failures.saturating_add(1);
+        if guard.consecutive_failures >= failure_threshold.max(1) {
+            guard.opened_at = Some(Instant::now());
+        }
     }
 }
 
@@ -112,7 +195,11 @@ mod tests {
         let item = BenchmarkPayload {
             id: 101,
             title: "Zero Copy High Performance Serialization".to_string(),
-            tags: vec!["rust".to_string(), "postcard".to_string(), "systems".to_string()],
+            tags: vec![
+                "rust".to_string(),
+                "postcard".to_string(),
+                "systems".to_string(),
+            ],
         };
 
         MemoryCache::insert_postcard("test_bench_item".to_string(), &item);
@@ -123,8 +210,24 @@ mod tests {
     #[test]
     fn test_rate_limiter() {
         let key = "test_rl_user_1";
+        RateLimiter::reset(key);
+        assert_eq!(RateLimiter::remaining(key, 2, 60), 2);
         assert!(RateLimiter::check(key, 2, 60));
+        assert_eq!(RateLimiter::remaining(key, 2, 60), 1);
         assert!(RateLimiter::check(key, 2, 60));
+        assert_eq!(RateLimiter::remaining(key, 2, 60), 0);
         assert!(!RateLimiter::check(key, 2, 60));
+    }
+
+    #[test]
+    fn test_circuit_breaker_trips_and_recovers() {
+        let svc = "test_cb_service";
+        assert!(CircuitBreaker::allow(svc, 60));
+        CircuitBreaker::record_failure(svc, 2);
+        assert!(CircuitBreaker::allow(svc, 60));
+        CircuitBreaker::record_failure(svc, 2);
+        assert!(!CircuitBreaker::allow(svc, 60));
+        CircuitBreaker::record_success(svc);
+        assert!(CircuitBreaker::allow(svc, 60));
     }
 }
