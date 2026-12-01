@@ -132,6 +132,18 @@ pub async fn login(email: String, password: String) -> Result<bool, ServerFnErro
                         )).unwrap(),
                     );
                 }
+                let wants_html = use_context::<axum::http::request::Parts>()
+                    .and_then(|parts| {
+                        parts
+                            .headers
+                            .get(axum::http::header::ACCEPT)
+                            .and_then(|v| v.to_str().ok())
+                            .map(|accept| accept.contains("text/html"))
+                    })
+                    .unwrap_or(false);
+                if wants_html {
+                    leptos_axum::redirect("/admin");
+                }
                 Ok(true)
             },
             Err(e) => {
