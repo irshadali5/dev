@@ -1,5 +1,7 @@
 use leptos::*;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ssr")]
+use crate::auth::verify_admin;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct UiPageView {
@@ -18,6 +20,7 @@ pub async fn record_view(slug: String) -> Result<(), ServerFnError> {
     }
     #[cfg(not(feature = "ssr"))]
     {
+        let _ = slug;
         unreachable!()
     }
 }
@@ -26,15 +29,27 @@ pub async fn record_view(slug: String) -> Result<(), ServerFnError> {
 pub async fn get_analytics() -> Result<Vec<UiPageView>, ServerFnError> {
     #[cfg(feature = "ssr")]
     {
+        verify_admin().await?;
         let conn = expect_context::<database::DatabaseConnection>();
         let analytics_service = analytics::AnalyticsService::new(conn);
-        let total = analytics_service.get_total_views().await.unwrap_or(0);
-        
-        let ui_views = vec![UiPageView {
+        let per_page = analytics_service
+            .get_all_page_views()
+            .await
+            .unwrap_or_default();
+        let total: i64 = per_page.iter().map(|v| v.view_count).sum();
+
+        let mut ui_views = Vec::with_capacity(per_page.len() + 1);
+        ui_views.push(UiPageView {
             slug: "total_views".to_string(),
-            view_count: total as i64,
-        }];
-        
+            view_count: total,
+        });
+        for v in per_page {
+            ui_views.push(UiPageView {
+                slug: v.slug,
+                view_count: v.view_count,
+            });
+        }
+
         Ok(ui_views)
     }
     #[cfg(not(feature = "ssr"))]
@@ -42,4 +57,3 @@ pub async fn get_analytics() -> Result<Vec<UiPageView>, ServerFnError> {
         unreachable!()
     }
 }
-
