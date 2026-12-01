@@ -229,3 +229,12 @@ pub struct SystemOverview {
     pub books_count: usize,
     pub skills_count: usize,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuditLogEntry {
+    pub id: String,
+    pub action: String,
+    pub target: String,
+    pub status: String,
+    pub created_at: DateTime<Utc>,
+}
