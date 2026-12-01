@@ -119,6 +119,7 @@ All personal data, configuration, and static publishing content live in `content
 | Path | Purpose |
 | :--- | :--- |
 | `content/site_config.ron` | Site title, author, handle, role, email, bio, domain, social links, and database path |
+| `content/theme.ron` | Theme presets, typography tokens, and light/dark color palettes |
 | `content/home.ron` | Hero status/pills, architecture pillars, terminal footer stack, and skill bars |
 | `content/about.md` | About Me page content (Markdown) |
 | `content/resume.ron` | Resume summary, career/education/certification timeline, and skills |
