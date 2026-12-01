@@ -4,9 +4,13 @@ use moka::sync::Cache;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use thiserror::Error;
-use url::Url;
 use uuid::Uuid;
-use webauthn_rs::prelude::*;
+use webauthn_rs::prelude::{
+    AuthenticationResult, CreationChallengeResponse, CredentialID, DiscoverableAuthentication,
+    DiscoverableKey, Passkey, PasskeyAuthentication, PasskeyRegistration, PublicKeyCredential,
+    RegisterPublicKeyCredential, RequestChallengeResponse, Url, Webauthn, WebauthnBuilder,
+    WebauthnError,
+};
 
 #[derive(Error, Debug)]
 pub enum WebAuthnServiceError {
@@ -240,7 +244,7 @@ impl WebAuthnService {
                 let auth_result = self
                     .webauthn
                     .finish_passkey_authentication(auth_cred, &state)?;
-                let cred_id_b64 = encode_credential_id(auth_result.cred_id().as_slice());
+                let cred_id_b64 = encode_credential_id(auth_result.cred_id().as_ref());
                 Ok((user_id, cred_id_b64, auth_result))
             }
             PendingAuthentication::Discoverable { state } => {
