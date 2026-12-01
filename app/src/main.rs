@@ -1,10 +1,10 @@
 #[cfg(feature = "ssr")]
 #[tokio::main]
 async fn main() {
+    use app::server;
     use axum::Router;
     use leptos::*;
     use leptos_axum::{generate_route_list, LeptosRoutes};
-    use app::server;
     use ui::App;
 
     // Initialize tracing (supports LOG_FORMAT=json for compact/non-ANSI production logs)
@@ -24,35 +24,41 @@ async fn main() {
 
     // Load .env file
     dotenvy::dotenv().ok();
-    
-    #[cfg(feature = "ssr")]
+
+    // Ensure server function crates are linked in SSR binary
     {
         use leptos::server_fn::ServerFn;
-        println!("LOGIN PATH: {}", api::Login::PATH);
-        println!("RECORDVIEW PATH: {}", api::RecordView::PATH);
-        let _ = api::GetProjects::PATH;
-        let _ = api::GetBooks::PATH;
-        let _ = api::GetArticles::PATH;
-        let _ = api::GetArticle::PATH;
-        let _ = api::SearchContent::PATH;
-        let _ = api::RecordView::PATH;
-        let _ = api::GetAnalytics::PATH;
-        let _ = api::RebuildSearchIndex::PATH;
-        let _ = api::CheckAuth::PATH;
-        let _ = api::Login::PATH;
+        let _ = (
+            api::GetProjects::PATH,
+            api::GetBooks::PATH,
+            api::GetArticles::PATH,
+            api::GetArticle::PATH,
+            api::SearchContent::PATH,
+            api::RecordView::PATH,
+            api::GetAnalytics::PATH,
+            api::RebuildSearchIndex::PATH,
+            api::CheckAuth::PATH,
+            api::Login::PATH,
+        );
     }
-    
+
     server::init_start_time();
 
     let site_config = config::SiteConfig::load();
-    let db_path = std::env::var("STOOLAP_DB_PATH")
-        .unwrap_or_else(|_| std::env::var("DATABASE_URL").unwrap_or_else(|_| site_config.database.path.clone()));
-    
+    let db_path = std::env::var("STOOLAP_DB_PATH").unwrap_or_else(|_| {
+        std::env::var("DATABASE_URL").unwrap_or_else(|_| site_config.database.path.clone())
+    });
+
     tracing::info!("Initializing Stoolap database at {}", db_path);
-    let conn = database::get_db(&db_path).await.expect("Failed to initialize Stoolap database");
+    let conn = database::get_db(&db_path)
+        .await
+        .expect("Failed to initialize Stoolap database");
 
     // Optional first-run admin bootstrap via ADMIN_EMAIL + ADMIN_PASSWORD
-    if let (Ok(admin_email), Ok(admin_password)) = (std::env::var("ADMIN_EMAIL"), std::env::var("ADMIN_PASSWORD")) {
+    if let (Ok(admin_email), Ok(admin_password)) = (
+        std::env::var("ADMIN_EMAIL"),
+        std::env::var("ADMIN_PASSWORD"),
+    ) {
         if !admin_email.trim().is_empty() && !admin_password.trim().is_empty() {
             let user_repo = database::repositories::UserRepository::new(conn.clone());
             if let Ok(None) = user_repo.get_user_by_email(&admin_email).await {
@@ -64,10 +70,10 @@ async fn main() {
             }
         }
     }
-    
+
     // Initialize Asset Pipeline
     let content_dir = std::path::PathBuf::from("content");
-    let asset_optimizer = assets::AssetOptimizer::new(content_dir.clone());
+    let asset_optimizer = assets::AssetOptimizer::new(content_dir);
     tracing::info!("Running asset optimization...");
     if let Err(e) = asset_optimizer.process_all().await {
         tracing::error!("Asset optimization failed: {}", e);
@@ -76,31 +82,50 @@ async fn main() {
 
     // Initialize Search Service
     let search_service = search::SearchService::new().expect("Failed to initialize SearchService");
-    search_service.index_articles(conn.clone()).await.expect("Failed to index articles");
+    search_service
+        .index_articles(conn.clone())
+        .await
+        .expect("Failed to index articles");
 
     let conf = get_configuration(None).await.unwrap();
     let leptos_options = conf.leptos_options;
     let addr = leptos_options.site_addr;
     let routes = generate_route_list(App);
 
-    // build our application with a route
+    // Build application router
     let app = Router::new()
-        .route("/api/*fn_name", axum::routing::get({
-            let conn = conn.clone();
-            let search_service = search_service.clone();
-            move |req: axum::http::Request<axum::body::Body>| leptos_axum::handle_server_fns_with_context(move || {
-                provide_context(conn.clone());
-                provide_context(search_service.clone());
-            }, req)
-        }))
-        .route("/api/*fn_name", axum::routing::post({
-            let conn = conn.clone();
-            let search_service = search_service.clone();
-            move |req: axum::http::Request<axum::body::Body>| leptos_axum::handle_server_fns_with_context(move || {
-                provide_context(conn.clone());
-                provide_context(search_service.clone());
-            }, req)
-        }))
+        .route(
+            "/api/*fn_name",
+            axum::routing::get({
+                let conn = conn.clone();
+                let search_service = search_service.clone();
+                move |req: axum::http::Request<axum::body::Body>| {
+                    leptos_axum::handle_server_fns_with_context(
+                        move || {
+                            provide_context(conn.clone());
+                            provide_context(search_service.clone());
+                        },
+                        req,
+                    )
+                }
+            }),
+        )
+        .route(
+            "/api/*fn_name",
+            axum::routing::post({
+                let conn = conn.clone();
+                let search_service = search_service.clone();
+                move |req: axum::http::Request<axum::body::Body>| {
+                    leptos_axum::handle_server_fns_with_context(
+                        move || {
+                            provide_context(conn.clone());
+                            provide_context(search_service.clone());
+                        },
+                        req,
+                    )
+                }
+            }),
+        )
         .route("/rss.xml", axum::routing::get(server::rss_handler))
         .route("/feed", axum::routing::get(server::rss_handler))
         .route("/atom.xml", axum::routing::get(server::atom_handler))
@@ -111,33 +136,71 @@ async fn main() {
         .route("/manifest.json", axum::routing::get(server::manifest_handler))
         .route("/api/og", axum::routing::get(server::og_image_handler))
         .route("/unsubscribe", axum::routing::get(server::unsubscribe_handler))
-        .route("/healthz", axum::routing::get({
-            let conn = conn.clone();
-            move || server::health_check_handler(axum::extract::State(conn.clone()))
-        }))
-        .route("/metrics", axum::routing::get({
-            let conn = conn.clone();
-            move || server::metrics_handler(axum::extract::State(conn.clone()))
-        }))
+        .route(
+            "/healthz",
+            axum::routing::get({
+                let conn = conn.clone();
+                move || server::health_check_handler(axum::extract::State(conn.clone()))
+            }),
+        )
+        .route(
+            "/readyz",
+            axum::routing::get({
+                let conn = conn.clone();
+                move || server::readiness_check_handler(axum::extract::State(conn.clone()))
+            }),
+        )
+        .route(
+            "/metrics",
+            axum::routing::get({
+                let conn = conn.clone();
+                move || server::metrics_handler(axum::extract::State(conn.clone()))
+            }),
+        )
         .route("/api/v1/articles", axum::routing::get(server::api_v1_articles_handler))
-        .route("/api/v1/articles/:slug", axum::routing::get(server::api_v1_article_detail_handler))
+        .route(
+            "/api/v1/articles/:slug",
+            axum::routing::get(server::api_v1_article_detail_handler),
+        )
         .route("/api/v1/projects", axum::routing::get(server::api_v1_projects_handler))
+        .route(
+            "/api/v1/projects/:slug",
+            axum::routing::get(server::api_v1_project_detail_handler),
+        )
         .route("/api/v1/books", axum::routing::get(server::api_v1_books_handler))
+        .route(
+            "/api/v1/books/:slug",
+            axum::routing::get(server::api_v1_book_detail_handler),
+        )
         .route("/api/v1/skills", axum::routing::get(server::api_v1_skills_handler))
+        .route("/api/v1/tags", axum::routing::get(server::api_v1_tags_handler))
+        .route("/api/v1/search", axum::routing::get(server::api_v1_search_handler))
         .route("/api/v1/stats", axum::routing::get(server::api_v1_stats_handler))
-        .route("/api/v1/openapi.json", axum::routing::get(server::api_v1_openapi_handler))
-        .nest_service("/pkg", tower_http::services::ServeDir::new(format!("{}/pkg", leptos_options.site_root)))
+        .route(
+            "/api/v1/openapi.json",
+            axum::routing::get(server::api_v1_openapi_handler),
+        )
+        .nest_service(
+            "/pkg",
+            tower_http::services::ServeDir::new(format!("{}/pkg", leptos_options.site_root)),
+        )
         .nest_service("/media", tower_http::services::ServeDir::new("content/assets"))
-        .leptos_routes_with_context(&leptos_options, routes, {
-            let conn = conn.clone();
-            let search_service = search_service.clone();
-            move || {
-                provide_context(conn.clone());
-                provide_context(search_service.clone());
-            }
-        }, App)
+        .leptos_routes_with_context(
+            &leptos_options,
+            routes,
+            {
+                let conn = conn.clone();
+                let search_service = search_service.clone();
+                move || {
+                    provide_context(conn.clone());
+                    provide_context(search_service.clone());
+                }
+            },
+            App,
+        )
         .fallback(server::file_and_error_handler)
         .with_state(leptos_options)
+        .layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024))
         .layer(axum::extract::Extension(conn))
         .layer(axum::extract::Extension(search_service))
         .layer(tower_http::compression::CompressionLayer::new())
@@ -194,5 +257,4 @@ async fn shutdown_signal() {
 }
 
 #[cfg(not(feature = "ssr"))]
-pub fn main() {
-}
+pub fn main() {}
