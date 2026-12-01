@@ -75,11 +75,31 @@ impl Default for SiteConfig {
 
 impl SiteConfig {
     pub fn load() -> Self {
-        let config_path = Path::new("content/site_config.ron");
-        if config_path.exists() {
-            if let Ok(content) = fs::read_to_string(config_path) {
-                if let Ok(config) = ron::from_str::<SiteConfig>(&content) {
-                    return config;
+        let candidates = [
+            Path::new("content/site_config.ron"),
+            Path::new("../content/site_config.ron"),
+            Path::new("../../content/site_config.ron"),
+        ];
+        for config_path in candidates {
+            if config_path.exists() {
+                match fs::read_to_string(config_path) {
+                    Ok(content) => match ron::from_str::<SiteConfig>(&content) {
+                        Ok(config) => return config,
+                        Err(err) => {
+                            eprintln!(
+                                "WARNING: Failed to parse {}: {}; falling back to defaults.",
+                                config_path.display(),
+                                err
+                            );
+                        }
+                    },
+                    Err(err) => {
+                        eprintln!(
+                            "WARNING: Failed to read {}: {}; falling back to defaults.",
+                            config_path.display(),
+                            err
+                        );
+                    }
                 }
             }
         }
@@ -94,7 +114,8 @@ mod tests {
     #[test]
     fn test_site_config_ron_roundtrip() {
         let config = SiteConfig::default();
-        let ron_str = ron::ser::to_string_pretty(&config, ron::ser::PrettyConfig::default()).expect("RON serialization failed");
+        let ron_str = ron::ser::to_string_pretty(&config, ron::ser::PrettyConfig::default())
+            .expect("RON serialization failed");
         let parsed: SiteConfig = ron::from_str(&ron_str).expect("RON deserialization failed");
         assert_eq!(config.title, parsed.title);
         assert_eq!(config.database.engine, "stoolap");
