@@ -160,6 +160,15 @@ pub async fn atom_handler(
 ) -> impl axum::response::IntoResponse {
     use articles::service::ArticleService;
 
+    let cache_key = format!("feed:atom:{}", params.tag.as_deref().unwrap_or(""));
+    if let Some(cached) = shared::MemoryCache::get(&cache_key) {
+        return axum::response::Response::builder()
+            .header("Content-Type", "application/atom+xml; charset=utf-8")
+            .header("Cache-Control", "public, max-age=1800")
+            .body(cached)
+            .unwrap();
+    }
+
     let cfg = config::SiteConfig::load();
     let base_url = cfg.site_url.trim_end_matches('/');
     let base_escaped = escape_xml(base_url);
@@ -213,6 +222,8 @@ pub async fn atom_handler(
         entries
     );
 
+    shared::MemoryCache::insert(cache_key, atom.clone());
+
     axum::response::Response::builder()
         .header("Content-Type", "application/atom+xml; charset=utf-8")
         .header("Cache-Control", "public, max-age=1800")
@@ -243,6 +254,14 @@ struct JsonFeed {
 pub async fn feed_json_handler(
     Extension(conn): Extension<DatabaseConnection>,
 ) -> impl axum::response::IntoResponse {
+    if let Some(cached) = shared::MemoryCache::get("feed:json") {
+        return axum::response::Response::builder()
+            .header("Content-Type", "application/feed+json; charset=utf-8")
+            .header("Cache-Control", "public, max-age=1800")
+            .body(cached)
+            .unwrap();
+    }
+
     use articles::service::ArticleService;
 
     let cfg = config::SiteConfig::load();
@@ -275,6 +294,8 @@ pub async fn feed_json_handler(
     };
 
     let json_body = serde_json::to_string_pretty(&feed).unwrap_or_default();
+
+    shared::MemoryCache::insert("feed:json".to_string(), json_body.clone());
 
     axum::response::Response::builder()
         .header("Content-Type", "application/feed+json; charset=utf-8")
@@ -620,8 +641,19 @@ pub async fn readiness_check_handler(
 }
 
 static HTTP_REQUESTS_TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static HTTP_REQUESTS_IN_FLIGHT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static HTTP_REQUESTS_2XX_TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static HTTP_REQUESTS_4XX_TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static HTTP_REQUESTS_5XX_TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static HTTP_DURATION_MICROS_SUM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static IS_HTTPS_SITE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+struct InFlightGuard;
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        HTTP_REQUESTS_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 
 pub async fn http_metrics_middleware(
     req: axum::extract::Request,
@@ -629,6 +661,9 @@ pub async fn http_metrics_middleware(
 ) -> axum::response::Response {
     use std::sync::atomic::Ordering;
     let start = std::time::Instant::now();
+    HTTP_REQUESTS_IN_FLIGHT.fetch_add(1, Ordering::Relaxed);
+    let _in_flight_guard = InFlightGuard;
+
     let req_id = req
         .headers()
         .get("x-request-id")
@@ -639,17 +674,52 @@ pub async fn http_metrics_middleware(
             format!("req-{}-{}", get_uptime_secs(), seq)
         });
 
-    let mut resp = next.run(req).await;
+    let req_path = req.uri().path().to_string();
+    let mut resp = match tokio::time::timeout(std::time::Duration::from_secs(30), next.run(req)).await {
+        Ok(r) => r,
+        Err(_) => {
+            HTTP_REQUESTS_TOTAL.fetch_add(1, Ordering::Relaxed);
+            HTTP_REQUESTS_5XX_TOTAL.fetch_add(1, Ordering::Relaxed);
+            return (
+                axum::http::StatusCode::GATEWAY_TIMEOUT,
+                [("Content-Type", "application/json; charset=utf-8")],
+                r#"{"error":"Request timed out"}"#,
+            )
+                .into_response();
+        }
+    };
+    if req_path.starts_with("/admin") || req_path == "/login" {
+        resp.headers_mut().insert(
+            axum::http::header::HeaderName::from_static("x-robots-tag"),
+            axum::http::HeaderValue::from_static("noindex, nofollow"),
+        );
+    }
     let elapsed_us = start.elapsed().as_micros() as u64;
 
     HTTP_REQUESTS_TOTAL.fetch_add(1, Ordering::Relaxed);
     HTTP_DURATION_MICROS_SUM.fetch_add(elapsed_us, Ordering::Relaxed);
-    if resp.status().is_server_error() {
+    if resp.status().is_success() {
+        HTTP_REQUESTS_2XX_TOTAL.fetch_add(1, Ordering::Relaxed);
+    } else if resp.status().is_client_error() {
+        HTTP_REQUESTS_4XX_TOTAL.fetch_add(1, Ordering::Relaxed);
+    } else if resp.status().is_server_error() {
         HTTP_REQUESTS_5XX_TOTAL.fetch_add(1, Ordering::Relaxed);
     }
 
     if let Ok(val) = axum::http::HeaderValue::from_str(&req_id) {
         resp.headers_mut().insert("x-request-id", val);
+    }
+    resp.headers_mut().insert(
+        axum::http::header::HeaderName::from_static("cross-origin-opener-policy"),
+        axum::http::HeaderValue::from_static("same-origin"),
+    );
+    let is_https = *IS_HTTPS_SITE
+        .get_or_init(|| config::SiteConfig::load().site_url.starts_with("https://"));
+    if is_https {
+        resp.headers_mut().insert(
+            axum::http::header::STRICT_TRANSPORT_SECURITY,
+            axum::http::HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+        );
     }
     resp
 }
@@ -665,8 +735,12 @@ pub async fn metrics_handler(
         0
     };
     let total_reqs = HTTP_REQUESTS_TOTAL.load(Ordering::Relaxed);
+    let in_flight = HTTP_REQUESTS_IN_FLIGHT.load(Ordering::Relaxed);
+    let total_2xx = HTTP_REQUESTS_2XX_TOTAL.load(Ordering::Relaxed);
+    let total_4xx = HTTP_REQUESTS_4XX_TOTAL.load(Ordering::Relaxed);
     let total_5xx = HTTP_REQUESTS_5XX_TOTAL.load(Ordering::Relaxed);
     let duration_us = HTTP_DURATION_MICROS_SUM.load(Ordering::Relaxed);
+    let (cache_hits, cache_misses) = shared::MemoryCache::stats();
 
     let metrics = format!(
         "# HELP app_uptime_seconds Total application uptime in seconds.\n\
@@ -675,16 +749,31 @@ pub async fn metrics_handler(
          # HELP db_engine_status Stoolap embedded database engine status (1=up, 0=down).\n\
          # TYPE db_engine_status gauge\n\
          db_engine_status{{engine=\"stoolap\"}} {}\n\n\
+         # HELP http_requests_in_flight Current number of active in-flight HTTP requests.\n\
+         # TYPE http_requests_in_flight gauge\n\
+         http_requests_in_flight {}\n\n\
          # HELP http_requests_total Total HTTP requests handled.\n\
          # TYPE http_requests_total counter\n\
          http_requests_total {}\n\n\
+         # HELP http_requests_2xx_total Total HTTP 2xx responses.\n\
+         # TYPE http_requests_2xx_total counter\n\
+         http_requests_2xx_total {}\n\n\
+         # HELP http_requests_4xx_total Total HTTP 4xx responses.\n\
+         # TYPE http_requests_4xx_total counter\n\
+         http_requests_4xx_total {}\n\n\
          # HELP http_requests_5xx_total Total HTTP 5xx responses.\n\
          # TYPE http_requests_5xx_total counter\n\
          http_requests_5xx_total {}\n\n\
          # HELP http_request_duration_micros_sum Cumulative HTTP request latency in microseconds.\n\
          # TYPE http_request_duration_micros_sum counter\n\
-         http_request_duration_micros_sum {}\n",
-        uptime, db_status, total_reqs, total_5xx, duration_us
+         http_request_duration_micros_sum {}\n\n\
+         # HELP memory_cache_hits_total Total in-memory cache hits.\n\
+         # TYPE memory_cache_hits_total counter\n\
+         memory_cache_hits_total {}\n\n\
+         # HELP memory_cache_misses_total Total in-memory cache misses.\n\
+         # TYPE memory_cache_misses_total counter\n\
+         memory_cache_misses_total {}\n",
+        uptime, db_status, in_flight, total_reqs, total_2xx, total_4xx, total_5xx, duration_us, cache_hits, cache_misses
     );
 
     (
@@ -698,6 +787,42 @@ pub async fn metrics_handler(
 // Public REST JSON API v1 Endpoints
 // ==========================================
 
+fn compute_etag(body: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in body.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("W/\"{:016x}\"", hash)
+}
+
+fn json_with_etag(headers: &axum::http::HeaderMap, body: String) -> AxumResponse {
+    let etag = compute_etag(&body);
+    if headers
+        .get(axum::http::header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        == Some(etag.as_str())
+    {
+        return axum::response::Response::builder()
+            .status(axum::http::StatusCode::NOT_MODIFIED)
+            .header("ETag", etag)
+            .header("Access-Control-Allow-Origin", "*")
+            .header("Cache-Control", "public, max-age=300")
+            .body(Body::empty())
+            .unwrap();
+    }
+    axum::response::Response::builder()
+        .status(axum::http::StatusCode::OK)
+        .header("Content-Type", "application/json; charset=utf-8")
+        .header("ETag", etag)
+        .header("Access-Control-Allow-Origin", "*")
+        .header("Cache-Control", "public, max-age=300")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+// ==========================================
+
 #[derive(Deserialize)]
 pub struct PaginationParams {
     pub limit: Option<usize>,
@@ -706,9 +831,10 @@ pub struct PaginationParams {
 }
 
 pub async fn api_v1_articles_handler(
+    headers: axum::http::HeaderMap,
     Extension(conn): Extension<database::DatabaseConnection>,
     axum::extract::Query(params): axum::extract::Query<PaginationParams>,
-) -> impl axum::response::IntoResponse {
+) -> AxumResponse {
     use articles::service::ArticleService;
     let service = ArticleService::new(conn);
     let mut articles = service.get_all_articles().await.unwrap_or_default();
@@ -736,15 +862,7 @@ pub async fn api_v1_articles_handler(
         })
         .collect();
 
-    (
-        axum::http::StatusCode::OK,
-        [
-            ("Content-Type", "application/json; charset=utf-8"),
-            ("Access-Control-Allow-Origin", "*"),
-            ("Cache-Control", "public, max-age=300"),
-        ],
-        serde_json::to_string(&json_articles).unwrap_or_default(),
-    )
+    json_with_etag(&headers, serde_json::to_string(&json_articles).unwrap_or_default())
 }
 
 pub async fn api_v1_article_detail_handler(
@@ -795,9 +913,10 @@ pub async fn api_v1_article_detail_handler(
 }
 
 pub async fn api_v1_projects_handler(
+    headers: axum::http::HeaderMap,
     Extension(conn): Extension<database::DatabaseConnection>,
     axum::extract::Query(params): axum::extract::Query<PaginationParams>,
-) -> impl axum::response::IntoResponse {
+) -> AxumResponse {
     use portfolio::service::PortfolioService;
     let service = PortfolioService::new(conn);
     let mut projects = service.get_all_projects().await.unwrap_or_default();
@@ -824,15 +943,7 @@ pub async fn api_v1_projects_handler(
         })
         .collect();
 
-    (
-        axum::http::StatusCode::OK,
-        [
-            ("Content-Type", "application/json; charset=utf-8"),
-            ("Access-Control-Allow-Origin", "*"),
-            ("Cache-Control", "public, max-age=300"),
-        ],
-        serde_json::to_string(&json_projs).unwrap_or_default(),
-    )
+    json_with_etag(&headers, serde_json::to_string(&json_projs).unwrap_or_default())
 }
 
 async fn load_all_books(conn: DatabaseConnection) -> Vec<domain::models::Book> {
@@ -857,8 +968,9 @@ async fn load_all_books(conn: DatabaseConnection) -> Vec<domain::models::Book> {
 }
 
 pub async fn api_v1_books_handler(
+    headers: axum::http::HeaderMap,
     Extension(conn): Extension<database::DatabaseConnection>,
-) -> impl axum::response::IntoResponse {
+) -> AxumResponse {
     let all_books = load_all_books(conn).await;
 
     let json_books: Vec<serde_json::Value> = all_books
@@ -874,20 +986,13 @@ pub async fn api_v1_books_handler(
         })
         .collect();
 
-    (
-        axum::http::StatusCode::OK,
-        [
-            ("Content-Type", "application/json; charset=utf-8"),
-            ("Access-Control-Allow-Origin", "*"),
-            ("Cache-Control", "public, max-age=300"),
-        ],
-        serde_json::to_string(&json_books).unwrap_or_default(),
-    )
+    json_with_etag(&headers, serde_json::to_string(&json_books).unwrap_or_default())
 }
 
 pub async fn api_v1_skills_handler(
+    headers: axum::http::HeaderMap,
     Extension(conn): Extension<database::DatabaseConnection>,
-) -> impl axum::response::IntoResponse {
+) -> AxumResponse {
     use database::repositories::PortfolioRepository;
     let repo = PortfolioRepository::new(conn);
     let skills = repo.get_skills().await.unwrap_or_default();
@@ -904,15 +1009,7 @@ pub async fn api_v1_skills_handler(
         })
         .collect();
 
-    (
-        axum::http::StatusCode::OK,
-        [
-            ("Content-Type", "application/json; charset=utf-8"),
-            ("Access-Control-Allow-Origin", "*"),
-            ("Cache-Control", "public, max-age=300"),
-        ],
-        serde_json::to_string(&json_skills).unwrap_or_default(),
-    )
+    json_with_etag(&headers, serde_json::to_string(&json_skills).unwrap_or_default())
 }
 
 pub async fn api_v1_stats_handler(
@@ -1064,9 +1161,67 @@ pub async fn api_v1_book_detail_handler(
     )
 }
 
-pub async fn api_v1_tags_handler(
-    Extension(conn): Extension<database::DatabaseConnection>,
+
+pub async fn api_v1_book_chapter_handler(
+    axum::extract::Path((slug, chapter)): axum::extract::Path<(String, String)>,
 ) -> impl axum::response::IntoResponse {
+    if !is_safe_slug(&slug) || !is_safe_slug(&chapter) || !chapter.ends_with(".md") {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            [
+                ("Content-Type", "application/json; charset=utf-8"),
+                ("Access-Control-Allow-Origin", "*"),
+            ],
+            serde_json::json!({"error": "Invalid book slug or chapter filename"}).to_string(),
+        );
+    }
+
+    let chapter_path = std::path::Path::new("content/books")
+        .join(&slug)
+        .join(&chapter);
+    if let Ok(md_raw) = std::fs::read_to_string(&chapter_path) {
+        let content = if let Some(stripped) = md_raw.strip_prefix("---") {
+            if let Some(end_idx) = stripped.find("---") {
+                &stripped[end_idx + 3..]
+            } else {
+                &md_raw
+            }
+        } else {
+            &md_raw
+        };
+        let trimmed = content.trim();
+        let (html, toc, reading_time_minutes) = markdown::MarkdownService::parse_with_toc(trimmed);
+        let body = serde_json::json!({
+            "book_slug": slug,
+            "chapter": chapter,
+            "reading_time_minutes": reading_time_minutes,
+            "toc": toc,
+            "html": html,
+        });
+        return (
+            axum::http::StatusCode::OK,
+            [
+                ("Content-Type", "application/json; charset=utf-8"),
+                ("Access-Control-Allow-Origin", "*"),
+            ],
+            body.to_string(),
+        );
+    }
+
+    (
+        axum::http::StatusCode::NOT_FOUND,
+        [
+            ("Content-Type", "application/json; charset=utf-8"),
+            ("Access-Control-Allow-Origin", "*"),
+        ],
+        serde_json::json!({"error": "Chapter not found", "book_slug": slug, "chapter": chapter}).to_string(),
+    )
+}
+
+pub async fn api_v1_tags_handler(
+    headers: axum::http::HeaderMap,
+    Extension(conn): Extension<database::DatabaseConnection>,
+) -> AxumResponse {
     use articles::service::ArticleService;
     use portfolio::service::PortfolioService;
     use std::collections::BTreeMap;
@@ -1100,15 +1255,7 @@ pub async fn api_v1_tags_handler(
             .cmp(&a["count"].as_u64().unwrap_or(0))
     });
 
-    (
-        axum::http::StatusCode::OK,
-        [
-            ("Content-Type", "application/json; charset=utf-8"),
-            ("Access-Control-Allow-Origin", "*"),
-            ("Cache-Control", "public, max-age=300"),
-        ],
-        serde_json::to_string(&items).unwrap_or_default(),
-    )
+    json_with_etag(&headers, serde_json::to_string(&items).unwrap_or_default())
 }
 
 #[derive(Deserialize)]
@@ -1200,6 +1347,12 @@ pub async fn api_v1_openapi_handler() -> impl axum::response::IntoResponse {
                 "get": {
                     "summary": "Get book manifest and chapter index",
                     "responses": { "200": { "description": "Book manifest JSON" } }
+                }
+            },
+            "/api/v1/books/{slug}/{chapter}": {
+                "get": {
+                    "summary": "Get rendered book chapter HTML, TOC, and reading time",
+                    "responses": { "200": { "description": "Chapter JSON payload" } }
                 }
             },
             "/api/v1/tags": {
