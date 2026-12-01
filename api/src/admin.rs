@@ -361,7 +361,7 @@ pub async fn upload_media(filename: String, data_base64: String) -> Result<Strin
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_lowercase();
-        if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "pdf") {
+        if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "jxl" | "webp" | "gif" | "svg" | "pdf") {
             return Err(ServerFnError::new("Unsupported file extension".to_string()));
         }
 
@@ -1360,7 +1360,7 @@ pub async fn delete_admin_user(id: String) -> Result<(), ServerFnError> {
         let current_admin = crate::auth::verify_admin_claims().await?;
         let uid = uuid::Uuid::parse_str(id.trim())
             .map_err(|_| ServerFnError::new("Invalid user ID."))?;
-        if current_admin.sub == uid.to_string() {
+        if current_admin.sub == uid {
             return Err(ServerFnError::new("You cannot delete your own active admin account."));
         }
         let conn = expect_context::<database::DatabaseConnection>();
