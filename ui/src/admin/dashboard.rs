@@ -135,6 +135,10 @@ pub fn AdminOverview() -> impl IntoView {
         || (),
         |_| async move { api::get_system_overview().await.unwrap_or_default() },
     );
+    let audit_res = create_resource(
+        || (),
+        |_| async move { api::get_audit_logs(Some(15)).await.unwrap_or_default() },
+    );
 
     let (reindex_status, set_reindex_status) = create_signal(String::new());
     let reindex_action = create_action(move |_: &()| async move { api::rebuild_search_index().await });
@@ -240,6 +244,48 @@ pub fn AdminOverview() -> impl IntoView {
                     </table>
                 </div>
             </div>
+
+            <div class="admin-card glass-panel mt-6" style="margin-top: 1.5rem;">
+                <h2 class="admin-card-title">"Recent Audit Log"</h2>
+                <div class="table-responsive">
+                    <table class="admin-table">
+                        <tr class="table-header-row">
+                            <th class="table-th">"Time"</th>
+                            <th class="table-th">"Action"</th>
+                            <th class="table-th">"Target"</th>
+                            <th class="table-th">"Status"</th>
+                        </tr>
+                        {move || {
+                            let logs = audit_res.get().unwrap_or_default();
+                            if logs.is_empty() {
+                                view! {
+                                    <tr class="table-row">
+                                        <td colspan="4" class="table-td text-muted">"No audit events recorded yet."</td>
+                                    </tr>
+                                }.into_view()
+                            } else {
+                                logs.into_iter().map(|entry| {
+                                    let badge_cls = if entry.status == "success" {
+                                        "status-badge success"
+                                    } else {
+                                        "status-badge warning"
+                                    };
+                                    view! {
+                                        <tr class="table-row">
+                                            <td class="table-td text-muted font-mono" style="white-space: nowrap; font-size: 0.85rem;">
+                                                {entry.created_at.format("%b %d %H:%M").to_string()}
+                                            </td>
+                                            <td class="table-td font-mono">{entry.action}</td>
+                                            <td class="table-td">{entry.target}</td>
+                                            <td class="table-td"><span class=badge_cls>{entry.status}</span></td>
+                                        </tr>
+                                    }
+                                }).collect_view()
+                            }
+                        }}
+                    </table>
+                </div>
+            </div>
         </div>
     }
 }
@@ -291,6 +337,8 @@ pub fn AdminAnalytics() -> impl IntoView {
 pub fn AdminSettings() -> impl IntoView {
     let rebuild_action = create_action(|_: &()| async move { rebuild_search_index().await });
     let clear_cache_action = create_action(|_: &()| async move { api::clear_cache().await });
+    let export_csv_action = create_action(|_: &()| async move { api::export_subscribers_csv().await });
+    let export_json_action = create_action(|_: &()| async move { api::export_content_json().await });
     let logout_action = create_action(|_: &()| async move { api::logout().await });
     let pw_action = create_server_action::<api::ChangePassword>();
 
@@ -345,6 +393,41 @@ pub fn AdminSettings() -> impl IntoView {
                         Err(e) => view! { <p class="text-red-400 text-sm mt-4">"Failed to clear cache: " {e.to_string()}</p> }.into_view(),
                     })
                 }}
+            </div>
+
+            <div class="admin-card glass-panel" style="margin-bottom: 1.5rem;">
+                <h2 class="admin-card-title">"Data Export & Backup Snapshot"</h2>
+                <p class="text-slate-400 mb-6">"Export active newsletter subscribers as CSV or generate a full JSON snapshot of database content."</p>
+                <div style="display: flex; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 1rem;">
+                    <button
+                        type="button"
+                        on:click=move |_| export_csv_action.dispatch(())
+                        disabled=export_csv_action.pending()
+                        class="btn btn-secondary"
+                    >
+                        {move || if export_csv_action.pending().get() { "Exporting CSV..." } else { "Export Subscribers (CSV)" }}
+                    </button>
+                    <button
+                        type="button"
+                        on:click=move |_| export_json_action.dispatch(())
+                        disabled=export_json_action.pending()
+                        class="btn btn-secondary"
+                    >
+                        {move || if export_json_action.pending().get() { "Building Snapshot..." } else { "Export Full Snapshot (JSON)" }}
+                    </button>
+                </div>
+                {move || export_csv_action.value().get().map(|res| match res {
+                    Ok(csv) => view! {
+                        <textarea readonly=true class="form-input font-mono" rows="6" style="font-size: 0.8rem;">{csv}</textarea>
+                    }.into_view(),
+                    Err(e) => view! { <p class="text-red-400 text-sm">{e.to_string()}</p> }.into_view(),
+                })}
+                {move || export_json_action.value().get().map(|res| match res {
+                    Ok(json) => view! {
+                        <textarea readonly=true class="form-input font-mono" rows="10" style="font-size: 0.8rem; margin-top: 0.75rem;">{json}</textarea>
+                    }.into_view(),
+                    Err(e) => view! { <p class="text-red-400 text-sm">{e.to_string()}</p> }.into_view(),
+                })}
             </div>
 
             <div class="admin-card glass-panel">
