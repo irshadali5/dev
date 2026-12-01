@@ -24,11 +24,11 @@ A fast, content-driven personal publishing platform built in **100% safe Rust** 
 
 - **Server-Side Rendering + WASM Hydration**: Fast initial HTML delivery via Leptos SSR with interactive client-side hydration and SPA-like navigation.
 - **Git-First Content + Database Hybrid**: Author articles, multi-chapter books, portfolio projects, resume timelines, and `/uses` catalogs in Markdown and RON files under `content/`, seamlessly merged with dynamic content created in the `/admin` dashboard.
-- **Full-Text Search**: Embedded **Tantivy** search index automatically populated on startup (HTML-stripped, size-capped indexing with lenient query parsing) and rebuildable from the admin panel.
-- **Technical Writing & Code Highlighting**: Markdown rendering via `pulldown-cmark` with server-side syntax highlighting (`syntect`), reading time, likes, comments, and developer utilities on `/tools` (Rust code runner, SLA calculator, and bandwidth/storage throughput converter).
+- **Full-Text Search**: Embedded **Tantivy** search index automatically populated on startup (HTML-stripped, size-capped indexing with lenient query parsing), `?q=` URL-synced search UI, and one-click rebuild from the admin panel.
+- **Technical Writing & Code Highlighting**: Markdown rendering via `pulldown-cmark` with server-side syntax highlighting (`syntect`), reading time, likes, comments, and developer utilities on `/tools` (Rust code runner, SLA calculator, bandwidth/storage throughput converter, and Raft consensus quorum planner).
 - **Asset Optimization Pipeline**: Automatic image processing and WebP conversion on startup (`content/assets/` -> `/media`).
-- **Feeds, SEO & OpenAPI**: Built-in RSS (`/rss.xml`, `/feed`), Atom (`/atom.xml`, `/feed.atom`), JSON Feed (`/feed.json`), `sitemap.xml`, `robots.txt`, `llms.txt`, `humans.txt`, `.well-known/security.txt`, `manifest.json`, dynamic OpenGraph image generation (`/api/og`), and a public `/api/v1/*` JSON API with `ETag`/`304` support and `/api/v1/openapi.json`.
-- **Admin Dashboard (`/admin`)**: Protected by Argon2 password hashing and JWT authentication for managing articles (including one-click publish toggling), books, projects, portfolio timeline/skills, contact messages, comments, audit logs, live telemetry/analytics, and search index rebuilds.
+- **Feeds, SEO & OpenAPI**: Built-in RSS (`/rss.xml`, `/feed`), Atom (`/atom.xml`, `/feed.atom`), JSON Feed (`/feed.json`), `sitemap.xml`, `robots.txt`, `llms.txt`, `humans.txt`, `.well-known/security.txt`, `manifest.json`, dynamic OpenGraph image generation (`/api/og`), and a public `/api/v1/*` API (JSON + RON content negotiation via `?format=ron` or `Accept: application/ron`) with `ETag`/`304` support, structured JSON 404 fallback, and `/api/v1/openapi.json`.
+- **Admin Dashboard (`/admin`)**: Protected by Argon2 password hashing and JWT authentication for managing articles (including tags and one-click publish toggling), books, projects, portfolio timeline/skills (with inline editing), live `site_config.ron`, `home.ron`, `uses.ron`, and `about.md` editing, contact messages (with unread-only filtering), newsletter subscribers, comments, audit logs, live telemetry/analytics, RON snapshot export, and search index rebuilds.
 - **Observability & Resilience**: Built-in `/healthz` liveness check, `/readyz` readiness probe, `/metrics` endpoint (with in-flight, latency, and cache-hit counters), structured logging (`pretty` or `json`), circuit breakers, and thread-safe rate limiting.
 
 ---
@@ -107,7 +107,7 @@ The project is organized as a Cargo workspace with single-responsibility crates:
 | `analytics` | Page view tracking and analytics aggregation |
 | `auth` | Argon2 password hashing and JWT token issuance/verification |
 | `shared` | Cross-crate shared utilities and helpers |
-| `xtask` | Rust-native workspace automation (`check`, `doctor`, `stats`, `sync-content`, `backup`, `restore`, `deploy`, `setup`) |
+| `xtask` | Rust-native workspace automation (`check`, `doctor`, `stats`, `new-article`, `new-project`, `clean-index`, `sync-content`, `backup`, `restore`, `deploy`, `setup`) |
 | `hasher` | Standalone utility binary |
 
 ---
@@ -172,8 +172,9 @@ All personal data, configuration, and static publishing content live in `content
 - `/books`, `/books/:slug` & `/books/:slug/:chapter` — Multi-chapter digital books
 - `/resume`, `/experience`, `/career`, `/credentials` — Resume & career timeline
 - `/uses` — Hardware & software setup
-- `/tools` — Developer utilities (Rust code runner, SLA calculator, bandwidth/storage throughput converter)
-- `/search` — Full-text search
+- `/tools` — Developer utilities (Rust code runner, SLA calculator, bandwidth/storage throughput converter, Raft consensus quorum planner)
+- `/search` — Full-text search (`?q=` URL-synced)
+- `/bookmarks` — Saved bookmarks
 - `/contact` — Contact form
 - `/login` — Admin sign-in
 
@@ -185,7 +186,7 @@ All personal data, configuration, and static publishing content live in `content
 - `/admin/projects` — Project CRUD
 - `/admin/articles` — Article CRUD
 - `/admin/books` — Book CRUD
-- `/admin/settings` — Site settings & search index rebuild
+- `/admin/settings` — Site settings (`site_config.ron`, `home.ron`, `uses.ron`, and `about.md` live editors), RON export, and search index rebuild
 
 ### Feeds, SEO & Observability
 - `GET /rss.xml`, `GET /feed` — RSS 2.0 feed (supports `?tag=...`)
@@ -204,9 +205,10 @@ All personal data, configuration, and static publishing content live in `content
 - `GET /metrics` — Runtime, HTTP, cache-hit, and content metrics
 
 ### Public REST API (`v1`)
-All `/api/v1/*` endpoints support `ETag` / `If-None-Match` (`304 Not Modified`) caching:
+All `/api/v1/*` endpoints support `ETag` / `If-None-Match` (`304 Not Modified`) caching, JSON or RON content negotiation (`?format=ron` or `Accept: application/ron`), and structured JSON 404 errors for unknown routes:
 - `GET /api/v1/articles`
 - `GET /api/v1/articles/:slug`
+- `GET /api/v1/articles/:slug/comments`
 - `GET /api/v1/projects`
 - `GET /api/v1/projects/:slug`
 - `GET /api/v1/books`
@@ -215,6 +217,7 @@ All `/api/v1/*` endpoints support `ETag` / `If-None-Match` (`304 Not Modified`) 
 - `GET /api/v1/profile`
 - `GET /api/v1/timeline`
 - `GET /api/v1/skills`
+- `GET /api/v1/uses`
 - `GET /api/v1/tags`
 - `GET /api/v1/search`
 - `GET /api/v1/stats`
@@ -289,6 +292,9 @@ Workspace automation is implemented in Rust inside `xtask/`:
 - `cargo xtask check` — Runs `cargo test --workspace`, `cargo check -p ui --features hydrate`, and `cargo check -p app --features ssr`.
 - `cargo xtask doctor` — Verifies workspace config files, environment variables, and toolchain health.
 - `cargo xtask stats` — Prints workspace code and content statistics.
+- `cargo xtask new-article <slug> --title "..." [--description "..."] [--tags "rust"]` — Scaffolds a new filesystem article under `content/articles/<slug>/`.
+- `cargo xtask new-project <slug> --title "..." [--description "..."] [--tags "rust"]` — Scaffolds a new filesystem project case study under `content/projects/<slug>.{ron,md}`.
+- `cargo xtask clean-index` — Removes the cached Tantivy search index so it rebuilds cleanly on next startup.
 - `cargo xtask sync-content` — Syncs `content/` (excluding `.search_index`) into `deploy/content/`.
 - `cargo xtask backup [--out-dir backups] [--keep 5]` — Creates a compressed `.tar.gz` backup of the Stoolap DB and `content/`.
 - `cargo xtask restore <archive> [--dest restored]` — Safely restores a backup `.tar.gz` archive into a target directory.
