@@ -692,8 +692,10 @@ pub async fn unsubscribe_handler(
 }
 
 pub async fn health_check_handler(
+    uri: Uri,
+    headers: axum::http::HeaderMap,
     axum::extract::State(conn): axum::extract::State<database::DatabaseConnection>,
-) -> impl axum::response::IntoResponse {
+) -> AxumResponse {
     let db_ok = conn.inner().execute("SELECT 1", ()).is_ok();
     let uptime = get_uptime_secs();
     let search_index_exists = std::path::Path::new("content/.search_index").exists();
@@ -722,17 +724,15 @@ pub async fn health_check_handler(
         axum::http::StatusCode::SERVICE_UNAVAILABLE
     };
 
-    (
-        status_code,
-        [("Content-Type", "application/json; charset=utf-8")],
-        body.to_string(),
-    )
+    respond_status_serialized(status_code, &headers, &uri, &body)
 }
 
 
 pub async fn readiness_check_handler(
+    uri: Uri,
+    headers: axum::http::HeaderMap,
     axum::extract::State(conn): axum::extract::State<database::DatabaseConnection>,
-) -> impl axum::response::IntoResponse {
+) -> AxumResponse {
     let db_ok = conn.inner().execute("SELECT 1", ()).is_ok();
     let content_ok = std::path::Path::new("content").is_dir();
     let ready = db_ok && content_ok;
@@ -751,11 +751,7 @@ pub async fn readiness_check_handler(
         axum::http::StatusCode::SERVICE_UNAVAILABLE
     };
 
-    (
-        status,
-        [("Content-Type", "application/json; charset=utf-8")],
-        body.to_string(),
-    )
+    respond_status_serialized(status, &headers, &uri, &body)
 }
 
 static HTTP_REQUESTS_TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -914,7 +910,71 @@ fn compute_etag(body: &str) -> String {
     format!("W/\"{:016x}\"", hash)
 }
 
-fn json_with_etag(headers: &axum::http::HeaderMap, body: String) -> AxumResponse {
+fn wants_ron(headers: &axum::http::HeaderMap, uri: &Uri) -> bool {
+    if let Some(q) = uri.query() {
+        for pair in q.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                if k == "format" && v.eq_ignore_ascii_case("ron") {
+                    return true;
+                }
+            }
+        }
+    }
+    headers
+        .get(axum::http::header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .map(|a| {
+            let lower = a.to_ascii_lowercase();
+            lower.contains("application/ron") || lower.contains("text/x-ron")
+        })
+        .unwrap_or(false)
+}
+
+
+fn respond_status_serialized<T: Serialize>(
+    status: axum::http::StatusCode,
+    headers: &axum::http::HeaderMap,
+    uri: &Uri,
+    payload: &T,
+) -> AxumResponse {
+    let (content_type, body) = if wants_ron(headers, uri) {
+        (
+            "application/ron; charset=utf-8",
+            ron::ser::to_string_pretty(payload, ron::ser::PrettyConfig::default())
+                .unwrap_or_default(),
+        )
+    } else {
+        (
+            "application/json; charset=utf-8",
+            serde_json::to_string(payload).unwrap_or_default(),
+        )
+    };
+    axum::response::Response::builder()
+        .status(status)
+        .header("Content-Type", content_type)
+        .header("Vary", "Accept")
+        .header("Access-Control-Allow-Origin", "*")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+fn respond_with_etag<T: Serialize>(
+    headers: &axum::http::HeaderMap,
+    uri: &Uri,
+    payload: &T,
+) -> AxumResponse {
+    let use_ron = wants_ron(headers, uri);
+    let (content_type, body) = if use_ron {
+        let ron_body = ron::ser::to_string_pretty(payload, ron::ser::PrettyConfig::default())
+            .unwrap_or_default();
+        ("application/ron; charset=utf-8", ron_body)
+    } else {
+        (
+            "application/json; charset=utf-8",
+            serde_json::to_string(payload).unwrap_or_default(),
+        )
+    };
+
     let etag = compute_etag(&body);
     if headers
         .get(axum::http::header::IF_NONE_MATCH)
@@ -924,6 +984,7 @@ fn json_with_etag(headers: &axum::http::HeaderMap, body: String) -> AxumResponse
         return axum::response::Response::builder()
             .status(axum::http::StatusCode::NOT_MODIFIED)
             .header("ETag", etag)
+            .header("Vary", "Accept")
             .header("Access-Control-Allow-Origin", "*")
             .header("Cache-Control", "public, max-age=300")
             .body(Body::empty())
@@ -931,8 +992,9 @@ fn json_with_etag(headers: &axum::http::HeaderMap, body: String) -> AxumResponse
     }
     axum::response::Response::builder()
         .status(axum::http::StatusCode::OK)
-        .header("Content-Type", "application/json; charset=utf-8")
+        .header("Content-Type", content_type)
         .header("ETag", etag)
+        .header("Vary", "Accept")
         .header("Access-Control-Allow-Origin", "*")
         .header("Cache-Control", "public, max-age=300")
         .body(Body::from(body))
@@ -949,6 +1011,7 @@ pub struct PaginationParams {
 }
 
 pub async fn api_v1_articles_handler(
+    uri: Uri,
     headers: axum::http::HeaderMap,
     Extension(conn): Extension<database::DatabaseConnection>,
     axum::extract::Query(params): axum::extract::Query<PaginationParams>,
@@ -980,13 +1043,15 @@ pub async fn api_v1_articles_handler(
         })
         .collect();
 
-    json_with_etag(&headers, serde_json::to_string(&json_articles).unwrap_or_default())
+    respond_with_etag(&headers, &uri, &json_articles)
 }
 
 pub async fn api_v1_article_detail_handler(
+    uri: Uri,
+    headers: axum::http::HeaderMap,
     axum::extract::Path(slug): axum::extract::Path<String>,
     Extension(conn): Extension<database::DatabaseConnection>,
-) -> impl axum::response::IntoResponse {
+) -> AxumResponse {
     use articles::service::ArticleService;
     use database::repositories::ArticleRepository;
 
@@ -1010,27 +1075,19 @@ pub async fn api_v1_article_detail_handler(
             "updated_at": article.updated_at.to_rfc3339(),
         });
 
-        (
-            axum::http::StatusCode::OK,
-            [
-                ("Content-Type", "application/json; charset=utf-8"),
-                ("Access-Control-Allow-Origin", "*"),
-            ],
-            body.to_string(),
-        )
+        respond_with_etag(&headers, &uri, &body)
     } else {
-        (
+        respond_status_serialized(
             axum::http::StatusCode::NOT_FOUND,
-            [
-                ("Content-Type", "application/json; charset=utf-8"),
-                ("Access-Control-Allow-Origin", "*"),
-            ],
-            serde_json::json!({"error": "Article not found", "slug": slug}).to_string(),
+            &headers,
+            &uri,
+            &serde_json::json!({"error": "Article not found", "slug": slug}),
         )
     }
 }
 
 pub async fn api_v1_projects_handler(
+    uri: Uri,
     headers: axum::http::HeaderMap,
     Extension(conn): Extension<database::DatabaseConnection>,
     axum::extract::Query(params): axum::extract::Query<PaginationParams>,
@@ -1061,7 +1118,7 @@ pub async fn api_v1_projects_handler(
         })
         .collect();
 
-    json_with_etag(&headers, serde_json::to_string(&json_projs).unwrap_or_default())
+    respond_with_etag(&headers, &uri, &json_projs)
 }
 
 async fn load_all_books(conn: DatabaseConnection) -> Vec<domain::models::Book> {
@@ -1086,6 +1143,7 @@ async fn load_all_books(conn: DatabaseConnection) -> Vec<domain::models::Book> {
 }
 
 pub async fn api_v1_books_handler(
+    uri: Uri,
     headers: axum::http::HeaderMap,
     Extension(conn): Extension<database::DatabaseConnection>,
 ) -> AxumResponse {
@@ -1104,11 +1162,12 @@ pub async fn api_v1_books_handler(
         })
         .collect();
 
-    json_with_etag(&headers, serde_json::to_string(&json_books).unwrap_or_default())
+    respond_with_etag(&headers, &uri, &json_books)
 }
 
 
 pub async fn api_v1_profile_handler(
+    uri: Uri,
     headers: axum::http::HeaderMap,
 ) -> AxumResponse {
     let cfg = config::SiteConfig::load();
@@ -1126,10 +1185,11 @@ pub async fn api_v1_profile_handler(
         "twitter_url": cfg.twitter_url,
         "twitter_handle": cfg.twitter_handle,
     });
-    json_with_etag(&headers, body.to_string())
+    respond_with_etag(&headers, &uri, &body)
 }
 
 pub async fn api_v1_timeline_handler(
+    uri: Uri,
     headers: axum::http::HeaderMap,
     Extension(conn): Extension<database::DatabaseConnection>,
 ) -> AxumResponse {
@@ -1150,10 +1210,11 @@ pub async fn api_v1_timeline_handler(
             })
         })
         .collect();
-    json_with_etag(&headers, serde_json::to_string(&json_items).unwrap_or_default())
+    respond_with_etag(&headers, &uri, &json_items)
 }
 
 pub async fn api_v1_skills_handler(
+    uri: Uri,
     headers: axum::http::HeaderMap,
     Extension(conn): Extension<database::DatabaseConnection>,
 ) -> AxumResponse {
@@ -1173,12 +1234,14 @@ pub async fn api_v1_skills_handler(
         })
         .collect();
 
-    json_with_etag(&headers, serde_json::to_string(&json_skills).unwrap_or_default())
+    respond_with_etag(&headers, &uri, &json_skills)
 }
 
 pub async fn api_v1_stats_handler(
+    uri: Uri,
+    headers: axum::http::HeaderMap,
     Extension(conn): Extension<database::DatabaseConnection>,
-) -> impl axum::response::IntoResponse {
+) -> AxumResponse {
     use articles::service::ArticleService;
     use database::repositories::{AnalyticsRepository, PortfolioRepository};
     use portfolio::service::PortfolioService;
@@ -1220,15 +1283,7 @@ pub async fn api_v1_stats_handler(
         "pure_rust": true
     });
 
-    (
-        axum::http::StatusCode::OK,
-        [
-            ("Content-Type", "application/json; charset=utf-8"),
-            ("Access-Control-Allow-Origin", "*"),
-            ("Cache-Control", "public, max-age=300"),
-        ],
-        stats.to_string(),
-    )
+    respond_with_etag(&headers, &uri, &stats)
 }
 
 
@@ -1243,9 +1298,11 @@ fn is_safe_slug(slug: &str) -> bool {
 }
 
 pub async fn api_v1_project_detail_handler(
+    uri: Uri,
+    headers: axum::http::HeaderMap,
     axum::extract::Path(slug): axum::extract::Path<String>,
     Extension(conn): Extension<database::DatabaseConnection>,
-) -> impl axum::response::IntoResponse {
+) -> AxumResponse {
     use portfolio::service::PortfolioService;
     let service = PortfolioService::new(conn);
 
@@ -1265,37 +1322,28 @@ pub async fn api_v1_project_detail_handler(
             "created_at": p.created_at.to_rfc3339(),
             "updated_at": p.updated_at.to_rfc3339(),
         });
-        (
-            axum::http::StatusCode::OK,
-            [
-                ("Content-Type", "application/json; charset=utf-8"),
-                ("Access-Control-Allow-Origin", "*"),
-            ],
-            body.to_string(),
-        )
+        respond_with_etag(&headers, &uri, &body)
     } else {
-        (
+        respond_status_serialized(
             axum::http::StatusCode::NOT_FOUND,
-            [
-                ("Content-Type", "application/json; charset=utf-8"),
-                ("Access-Control-Allow-Origin", "*"),
-            ],
-            serde_json::json!({"error": "Project not found", "slug": slug}).to_string(),
+            &headers,
+            &uri,
+            &serde_json::json!({"error": "Project not found", "slug": slug}),
         )
     }
 }
 
 pub async fn api_v1_book_detail_handler(
+    uri: Uri,
+    headers: axum::http::HeaderMap,
     axum::extract::Path(slug): axum::extract::Path<String>,
-) -> impl axum::response::IntoResponse {
+) -> AxumResponse {
     if !is_safe_slug(&slug) {
-        return (
+        return respond_status_serialized(
             axum::http::StatusCode::BAD_REQUEST,
-            [
-                ("Content-Type", "application/json; charset=utf-8"),
-                ("Access-Control-Allow-Origin", "*"),
-            ],
-            serde_json::json!({"error": "Invalid book slug"}).to_string(),
+            &headers,
+            &uri,
+            &serde_json::json!({"error": "Invalid book slug"}),
         );
     }
 
@@ -1304,39 +1352,30 @@ pub async fn api_v1_book_detail_handler(
         .join("book.ron");
     if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
         if let Ok(meta) = ron::from_str::<domain::models::BookMeta>(&raw) {
-            return (
-                axum::http::StatusCode::OK,
-                [
-                    ("Content-Type", "application/json; charset=utf-8"),
-                    ("Access-Control-Allow-Origin", "*"),
-                ],
-                serde_json::to_string(&meta).unwrap_or_default(),
-            );
+            return respond_with_etag(&headers, &uri, &meta);
         }
     }
 
-    (
+    respond_status_serialized(
         axum::http::StatusCode::NOT_FOUND,
-        [
-            ("Content-Type", "application/json; charset=utf-8"),
-            ("Access-Control-Allow-Origin", "*"),
-        ],
-        serde_json::json!({"error": "Book not found", "slug": slug}).to_string(),
+        &headers,
+        &uri,
+        &serde_json::json!({"error": "Book not found", "slug": slug}),
     )
 }
 
 
 pub async fn api_v1_book_chapter_handler(
+    uri: Uri,
+    headers: axum::http::HeaderMap,
     axum::extract::Path((slug, chapter)): axum::extract::Path<(String, String)>,
-) -> impl axum::response::IntoResponse {
+) -> AxumResponse {
     if !is_safe_slug(&slug) || !is_safe_slug(&chapter) || !chapter.ends_with(".md") {
-        return (
+        return respond_status_serialized(
             axum::http::StatusCode::BAD_REQUEST,
-            [
-                ("Content-Type", "application/json; charset=utf-8"),
-                ("Access-Control-Allow-Origin", "*"),
-            ],
-            serde_json::json!({"error": "Invalid book slug or chapter filename"}).to_string(),
+            &headers,
+            &uri,
+            &serde_json::json!({"error": "Invalid book slug or chapter filename"}),
         );
     }
 
@@ -1362,27 +1401,19 @@ pub async fn api_v1_book_chapter_handler(
             "toc": toc,
             "html": html,
         });
-        return (
-            axum::http::StatusCode::OK,
-            [
-                ("Content-Type", "application/json; charset=utf-8"),
-                ("Access-Control-Allow-Origin", "*"),
-            ],
-            body.to_string(),
-        );
+        return respond_with_etag(&headers, &uri, &body);
     }
 
-    (
+    respond_status_serialized(
         axum::http::StatusCode::NOT_FOUND,
-        [
-            ("Content-Type", "application/json; charset=utf-8"),
-            ("Access-Control-Allow-Origin", "*"),
-        ],
-        serde_json::json!({"error": "Chapter not found", "book_slug": slug, "chapter": chapter}).to_string(),
+        &headers,
+        &uri,
+        &serde_json::json!({"error": "Chapter not found", "book_slug": slug, "chapter": chapter}),
     )
 }
 
 pub async fn api_v1_tags_handler(
+    uri: Uri,
     headers: axum::http::HeaderMap,
     Extension(conn): Extension<database::DatabaseConnection>,
 ) -> AxumResponse {
@@ -1419,7 +1450,7 @@ pub async fn api_v1_tags_handler(
             .cmp(&a["count"].as_u64().unwrap_or(0))
     });
 
-    json_with_etag(&headers, serde_json::to_string(&items).unwrap_or_default())
+    respond_with_etag(&headers, &uri, &items)
 }
 
 #[derive(Deserialize)]
@@ -1429,9 +1460,11 @@ pub struct SearchQueryParams {
 }
 
 pub async fn api_v1_search_handler(
+    uri: Uri,
+    headers: axum::http::HeaderMap,
     Extension(search_service): Extension<search::SearchService>,
     axum::extract::Query(params): axum::extract::Query<SearchQueryParams>,
-) -> impl axum::response::IntoResponse {
+) -> AxumResponse {
     let query = params.q.unwrap_or_default();
     let limit = params.limit.unwrap_or(15).min(50);
 
@@ -1451,13 +1484,52 @@ pub async fn api_v1_search_handler(
         })
         .collect();
 
-    (
-        axum::http::StatusCode::OK,
-        [
-            ("Content-Type", "application/json; charset=utf-8"),
-            ("Access-Control-Allow-Origin", "*"),
-        ],
-        serde_json::to_string(&results).unwrap_or_default(),
+    respond_status_serialized(axum::http::StatusCode::OK, &headers, &uri, &results)
+}
+
+
+pub async fn api_v1_article_comments_handler(
+    uri: Uri,
+    headers: axum::http::HeaderMap,
+    axum::extract::Path(slug): axum::extract::Path<String>,
+    Extension(conn): Extension<database::DatabaseConnection>,
+) -> AxumResponse {
+    use database::repositories::CommentRepository;
+    let repo = CommentRepository::new(conn);
+    let comments = repo.get_approved_comments(&slug).await.unwrap_or_default();
+    let json_comments: Vec<serde_json::Value> = comments
+        .into_iter()
+        .map(|c| {
+            serde_json::json!({
+                "id": c.id,
+                "article_slug": c.article_slug,
+                "author_name": c.author_name,
+                "body": c.body,
+                "created_at": c.created_at.to_rfc3339(),
+            })
+        })
+        .collect();
+    respond_with_etag(&headers, &uri, &json_comments)
+}
+
+pub async fn api_v1_uses_handler(uri: Uri, headers: axum::http::HeaderMap) -> AxumResponse {
+    let uses = std::fs::read_to_string("content/uses.ron")
+        .ok()
+        .and_then(|raw| ron::from_str::<domain::models::UsesConfig>(&raw).ok())
+        .unwrap_or_default();
+    respond_with_etag(&headers, &uri, &uses)
+}
+
+pub async fn api_v1_not_found_handler(uri: Uri, headers: axum::http::HeaderMap) -> AxumResponse {
+    respond_status_serialized(
+        axum::http::StatusCode::NOT_FOUND,
+        &headers,
+        &uri,
+        &serde_json::json!({
+            "error": "API endpoint not found",
+            "path": uri.path(),
+            "docs": "/api/v1/openapi.json"
+        }),
     )
 }
 
@@ -1481,6 +1553,18 @@ pub async fn api_v1_openapi_handler() -> impl axum::response::IntoResponse {
                 "get": {
                     "summary": "Get full article content and metadata",
                     "responses": { "200": { "description": "Full article with rendered HTML" } }
+                }
+            },
+            "/api/v1/articles/{slug}/comments": {
+                "get": {
+                    "summary": "List approved comments for an article",
+                    "responses": { "200": { "description": "JSON array of approved comments" } }
+                }
+            },
+            "/api/v1/uses": {
+                "get": {
+                    "summary": "Get developer workstation, software, and tooling setup",
+                    "responses": { "200": { "description": "Uses configuration JSON" } }
                 }
             },
             "/api/v1/projects": {
