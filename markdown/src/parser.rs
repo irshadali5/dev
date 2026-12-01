@@ -1,7 +1,9 @@
-use pulldown_cmark::{html, CodeBlockKind, CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{
+    html, CodeBlockKind, CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
+};
 use ron::de::from_str;
-use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -45,6 +47,14 @@ fn get_syntax_set() -> &'static SyntaxSet {
 fn get_theme_set() -> &'static ThemeSet {
     THEME_SET.get_or_init(ThemeSet::load_defaults)
 }
+
+const CALLOUTS: [(&str, &str, &str); 5] = [
+    ("[!NOTE]", "callout-note", "NOTE"),
+    ("[!TIP]", "callout-tip", "TIP"),
+    ("[!WARNING]", "callout-warning", "WARNING"),
+    ("[!CAUTION]", "callout-caution", "CAUTION"),
+    ("[!IMPORTANT]", "callout-important", "IMPORTANT"),
+];
 
 pub struct MarkdownService;
 
@@ -118,23 +128,43 @@ impl MarkdownService {
         out
     }
 
+    fn sanitize_class_token(input: &str) -> String {
+        let token: String = input
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        if token.is_empty() {
+            "text".to_string()
+        } else {
+            token
+        }
+    }
+
     fn highlight_code(code: &str, lang: &str) -> String {
         let ss = get_syntax_set();
         let ts = get_theme_set();
-        
-        let syntax = ss.find_syntax_by_token(lang)
+
+        let syntax = ss
+            .find_syntax_by_token(lang)
             .or_else(|| ss.find_syntax_by_extension(lang))
             .unwrap_or_else(|| ss.find_syntax_plain_text());
 
-        let theme = &ts.themes["base16-ocean.dark"];
+        let Some(theme) = ts
+            .themes
+            .get("base16-ocean.dark")
+            .or_else(|| ts.themes.values().next())
+        else {
+            return Self::escape_html(code);
+        };
         let mut highlighter = HighlightLines::new(syntax, theme);
-        
-        let mut output = String::new();
+
+        let mut output = String::with_capacity(code.len());
         for line in syntect::util::LinesWithEndings::from(code) {
             match highlighter.highlight_line(line, ss) {
                 Ok(ranges) => {
-                    let escaped = styled_line_to_highlighted_html(&ranges[..], IncludeBackground::No);
-                    if let Ok(html_line) = escaped {
+                    if let Ok(html_line) =
+                        styled_line_to_highlighted_html(&ranges[..], IncludeBackground::No)
+                    {
                         output.push_str(&html_line);
                     } else {
                         output.push_str(&Self::escape_html(line));
@@ -176,26 +206,35 @@ impl MarkdownService {
                 Event::Start(Tag::CodeBlock(ref kind)) => {
                     in_code_block = true;
                     code_lang = match kind {
-                        CodeBlockKind::Fenced(lang) => lang.to_string(),
+                        CodeBlockKind::Fenced(lang) => {
+                            lang.split_whitespace().next().unwrap_or("").to_string()
+                        }
                         CodeBlockKind::Indented => "text".to_string(),
                     };
                     code_text.clear();
                 }
                 Event::End(TagEnd::CodeBlock) => {
                     in_code_block = false;
-                    let display_lang = if code_lang.is_empty() { "text" } else { &code_lang };
-                    let highlighted = Self::highlight_code(&code_text, display_lang);
-                    
+                    let raw_lang = if code_lang.is_empty() {
+                        "text"
+                    } else {
+                        &code_lang
+                    };
+                    let display_lang = Self::escape_html(raw_lang);
+                    let lang_class = Self::sanitize_class_token(raw_lang);
+                    let highlighted = Self::highlight_code(&code_text, raw_lang);
+
                     let copy_svg = r#"<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>"#;
-                    let is_rust = display_lang == "rust" || display_lang == "rs";
+                    let is_rust = raw_lang.eq_ignore_ascii_case("rust")
+                        || raw_lang.eq_ignore_ascii_case("rs");
                     let run_btn = if is_rust {
-                        r#"<button class="btn-run-code" onclick="const wrapper=this.closest('.code-block-wrapper'); const code=wrapper.querySelector('code').innerText; const drawer=wrapper.querySelector('.playground-drawer'); const out=wrapper.querySelector('.playground-output'); drawer.style.display='block'; out.textContent='Compiling and running on Rust Playground...'; fetch('/api/run_rust_code', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify([code]) }).then(r=>r.json()).then(res=>{ if(res.Ok){ out.textContent = (res.Ok.stdout || '') + (res.Ok.stderr ? '\n' + res.Ok.stderr : ''); } else { out.textContent = 'Error: ' + JSON.stringify(res.Err); } }).catch(e=>{ out.textContent = 'Execution failed: ' + e; });">▶ Run</button>"#
+                        r#"<button type="button" class="btn-run-code" onclick="const wrapper=this.closest('.code-block-wrapper'); const code=wrapper.querySelector('code').innerText; const drawer=wrapper.querySelector('.playground-drawer'); const out=wrapper.querySelector('.playground-output'); drawer.style.display='block'; out.textContent='Compiling and running on Rust Playground...'; fetch('/api/run_rust_code', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify([code]) }).then(r=>r.json()).then(res=>{ if(res.Ok){ out.textContent = (res.Ok.stdout || '') + (res.Ok.stderr ? '\n' + res.Ok.stderr : ''); } else { out.textContent = 'Error: ' + JSON.stringify(res.Err); } }).catch(e=>{ out.textContent = 'Execution failed: ' + e; });">▶ Run</button>"#
                     } else {
                         ""
                     };
 
                     let drawer_html = if is_rust {
-                        r#"<div class="playground-drawer" style="display: none;"><div style="display: flex; justify-content: space-between; margin-bottom: 4px; color: var(--accent); font-size: 0.75rem; font-weight: bold;"><span>TERMINAL OUTPUT</span><button style="background: none; border: none; color: var(--text-muted); cursor: pointer;" onclick="this.closest('.playground-drawer').style.display='none';">✕</button></div><pre class="playground-output"></pre></div>"#
+                        r#"<div class="playground-drawer" style="display: none;"><div style="display: flex; justify-content: space-between; margin-bottom: 4px; color: var(--accent); font-size: 0.75rem; font-weight: bold;"><span>TERMINAL OUTPUT</span><button type="button" style="background: none; border: none; color: var(--text-muted); cursor: pointer;" onclick="this.closest('.playground-drawer').style.display='none';">✕</button></div><pre class="playground-output"></pre></div>"#
                     } else {
                         ""
                     };
@@ -206,7 +245,7 @@ impl MarkdownService {
                                 <span class="code-lang-badge">{}</span>
                                 <div style="display: flex; gap: 0.5rem; align-items: center;">
                                     {}
-                                    <button class="code-copy-btn" onclick="navigator.clipboard.writeText(this.closest('.code-block-wrapper').querySelector('code').innerText); const self=this; self.textContent='Copied!'; setTimeout(() => self.innerHTML='{} Copy', 2000);" aria-label="Copy Code">
+                                    <button type="button" class="code-copy-btn" onclick="navigator.clipboard.writeText(this.closest('.code-block-wrapper').querySelector('code').innerText); const self=this; if(!self.dataset.origHtml){{self.dataset.origHtml=self.innerHTML;}} self.textContent='Copied!'; setTimeout(() => {{ self.innerHTML=self.dataset.origHtml; }}, 2000);" aria-label="Copy Code">
                                         {} Copy
                                     </button>
                                 </div>
@@ -214,13 +253,7 @@ impl MarkdownService {
                             <pre class="highlight-code"><code class="language-{}">{}</code></pre>
                             {}
                         </div>"#,
-                        display_lang,
-                        run_btn,
-                        copy_svg,
-                        copy_svg,
-                        display_lang,
-                        highlighted,
-                        drawer_html
+                        display_lang, run_btn, copy_svg, lang_class, highlighted, drawer_html
                     );
                     custom_events.push(Event::Html(CowStr::Boxed(wrapped_html.into_boxed_str())));
                 }
@@ -246,9 +279,10 @@ impl MarkdownService {
                             slug: slug.clone(),
                         });
                     }
+                    let escaped_heading = Self::escape_html(&heading_text);
                     let heading_html = format!(
                         r##"<h{} id="{}"><a href="#{}" class="heading-anchor" aria-hidden="true">#</a>{}</h{}>"##,
-                        heading_level, slug, slug, heading_text, heading_level
+                        heading_level, slug, slug, escaped_heading, heading_level
                     );
                     custom_events.push(Event::Html(CowStr::Boxed(heading_html.into_boxed_str())));
                 }
@@ -258,32 +292,32 @@ impl MarkdownService {
                     } else if in_heading {
                         heading_text.push_str(text);
                     } else {
-                        // Check for callouts in text
                         let s = text.as_ref();
-                        if s.starts_with("[!NOTE]") {
-                            custom_events.push(Event::Html(CowStr::Boxed(r#"<div class="callout callout-note"><span class="callout-badge">NOTE</span>"#.to_string().into_boxed_str())));
-                            custom_events.push(Event::Text(CowStr::Boxed(s.trim_start_matches("[!NOTE]").trim().to_string().into_boxed_str())));
-                            custom_events.push(Event::Html(CowStr::Boxed("</div>".to_string().into_boxed_str())));
-                        } else if s.starts_with("[!TIP]") {
-                            custom_events.push(Event::Html(CowStr::Boxed(r#"<div class="callout callout-tip"><span class="callout-badge">TIP</span>"#.to_string().into_boxed_str())));
-                            custom_events.push(Event::Text(CowStr::Boxed(s.trim_start_matches("[!TIP]").trim().to_string().into_boxed_str())));
-                            custom_events.push(Event::Html(CowStr::Boxed("</div>".to_string().into_boxed_str())));
-                        } else if s.starts_with("[!WARNING]") {
-                            custom_events.push(Event::Html(CowStr::Boxed(r#"<div class="callout callout-warning"><span class="callout-badge">WARNING</span>"#.to_string().into_boxed_str())));
-                            custom_events.push(Event::Text(CowStr::Boxed(s.trim_start_matches("[!WARNING]").trim().to_string().into_boxed_str())));
-                            custom_events.push(Event::Html(CowStr::Boxed("</div>".to_string().into_boxed_str())));
-                        } else if s.starts_with("[!CAUTION]") {
-                            custom_events.push(Event::Html(CowStr::Boxed(r#"<div class="callout callout-caution"><span class="callout-badge">CAUTION</span>"#.to_string().into_boxed_str())));
-                            custom_events.push(Event::Text(CowStr::Boxed(s.trim_start_matches("[!CAUTION]").trim().to_string().into_boxed_str())));
-                            custom_events.push(Event::Html(CowStr::Boxed("</div>".to_string().into_boxed_str())));
-                        } else if s.starts_with("[!IMPORTANT]") {
-                            custom_events.push(Event::Html(CowStr::Boxed(r#"<div class="callout callout-important"><span class="callout-badge">IMPORTANT</span>"#.to_string().into_boxed_str())));
-                            custom_events.push(Event::Text(CowStr::Boxed(s.trim_start_matches("[!IMPORTANT]").trim().to_string().into_boxed_str())));
-                            custom_events.push(Event::Html(CowStr::Boxed("</div>".to_string().into_boxed_str())));
+                        if let Some((marker, class_name, label)) =
+                            CALLOUTS.iter().find(|(m, _, _)| s.starts_with(m))
+                        {
+                            custom_events.push(Event::Html(CowStr::Boxed(
+                                format!(
+                                    r#"<div class="callout {}"><span class="callout-badge">{}</span>"#,
+                                    class_name, label
+                                )
+                                .into_boxed_str(),
+                            )));
+                            custom_events.push(Event::Text(CowStr::Boxed(
+                                s.trim_start_matches(marker)
+                                    .trim()
+                                    .to_string()
+                                    .into_boxed_str(),
+                            )));
+                            custom_events
+                                .push(Event::Html(CowStr::Boxed("</div>".to_string().into_boxed_str())));
                         } else {
                             custom_events.push(event);
                         }
                     }
+                }
+                Event::Code(ref code) if in_heading => {
+                    heading_text.push_str(code);
                 }
                 _ => {
                     if !in_code_block && !in_heading {
@@ -295,13 +329,6 @@ impl MarkdownService {
 
         let mut html_output = String::new();
         html::push_html(&mut html_output, custom_events.into_iter());
-
-        let html_output = html_output
-            .replace("<p>[!NOTE]", r#"<div class="callout callout-note"><span class="callout-badge">NOTE</span><p>"#)
-            .replace("<p>[!TIP]", r#"<div class="callout callout-tip"><span class="callout-badge">TIP</span><p>"#)
-            .replace("<p>[!WARNING]", r#"<div class="callout callout-warning"><span class="callout-badge">WARNING</span><p>"#)
-            .replace("<p>[!CAUTION]", r#"<div class="callout callout-caution"><span class="callout-badge">CAUTION</span><p>"#)
-            .replace("<p>[!IMPORTANT]", r#"<div class="callout callout-important"><span class="callout-badge">IMPORTANT</span><p>"#);
 
         (html_output, toc, reading_time)
     }
@@ -319,12 +346,39 @@ mod fuzz_tests {
     }
 
     #[test]
+    fn test_heading_and_code_lang_escaping() {
+        let md = "# Hello <script>alert(1)</script>\n\n```\"onerror=\"x\nlet a = 1;\n```\n";
+        let html = MarkdownService::parse_to_html(md);
+        assert!(!html.contains("<script>alert(1)</script>"));
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(!html.contains(r#"class="language-"onerror"#));
+        assert!(html.contains("self.dataset.origHtml"));
+    }
+
+    #[test]
     fn fuzz_markdown_never_panics() {
         let mut rng = 0x9e37_79b9_7f4a_7c15u64;
         let tokens = [
-            "# ", "## ", "### ", "```rust\n", "```\n", "> [!NOTE]\n", "> [!WARNING]\n",
-            "**", "*", "`", "[", "](https://example.com)", "- [x] ", "| a | b |\n|---|---|\n",
-            "~~", "\n\n", "<script>", "&amp;", "🚀", "fn main() {}",
+            "# ",
+            "## ",
+            "### ",
+            "```rust\n",
+            "```\n",
+            "> [!NOTE]\n",
+            "> [!WARNING]\n",
+            "**",
+            "*",
+            "`",
+            "[",
+            "](https://example.com)",
+            "- [x] ",
+            "| a | b |\n|---|---|\n",
+            "~~",
+            "\n\n",
+            "<script>",
+            "&amp;",
+            "🚀",
+            "fn main() {}",
         ];
         for _ in 0..1000 {
             let len = (next_u64(&mut rng) % 32) as usize;
@@ -339,4 +393,3 @@ mod fuzz_tests {
         }
     }
 }
-
