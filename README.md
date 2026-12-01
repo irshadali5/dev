@@ -24,12 +24,12 @@ A fast, content-driven personal publishing platform built in **100% safe Rust** 
 
 - **Server-Side Rendering + WASM Hydration**: Fast initial HTML delivery via Leptos SSR with interactive client-side hydration and SPA-like navigation.
 - **Git-First Content + Database Hybrid**: Author articles, multi-chapter books, portfolio projects, resume timelines, and `/uses` catalogs in Markdown and RON files under `content/`, seamlessly merged with dynamic content created in the `/admin` dashboard.
-- **Full-Text Search**: Embedded **Tantivy** search index automatically populated on startup and rebuildable from the admin panel.
-- **Technical Writing & Code Highlighting**: Markdown rendering via `pulldown-cmark` with server-side syntax highlighting (`syntect`), reading time, likes, and a built-in Rust code runner tool (`/tools`).
+- **Full-Text Search**: Embedded **Tantivy** search index automatically populated on startup (HTML-stripped, size-capped indexing with lenient query parsing) and rebuildable from the admin panel.
+- **Technical Writing & Code Highlighting**: Markdown rendering via `pulldown-cmark` with server-side syntax highlighting (`syntect`), reading time, likes, comments, and developer utilities on `/tools` (Rust code runner, SLA calculator, and bandwidth/storage throughput converter).
 - **Asset Optimization Pipeline**: Automatic image processing and WebP conversion on startup (`content/assets/` -> `/media`).
-- **Feeds, SEO & OpenAPI**: Built-in RSS (`/rss.xml`, `/feed`), Atom (`/atom.xml`, `/feed.atom`), JSON Feed (`/feed.json`), `sitemap.xml`, `robots.txt`, `manifest.json`, dynamic OpenGraph image generation (`/api/og`), and a public `/api/v1/*` JSON API with `/api/v1/openapi.json`.
-- **Admin Dashboard (`/admin`)**: Protected by Argon2 password hashing and JWT authentication for managing articles, books, projects, portfolio timeline/skills, contact messages, analytics, and search index rebuilds.
-- **Observability**: Built-in `/healthz` health check, `/metrics` endpoint, and structured logging with `tracing`.
+- **Feeds, SEO & OpenAPI**: Built-in RSS (`/rss.xml`, `/feed`), Atom (`/atom.xml`, `/feed.atom`), JSON Feed (`/feed.json`), `sitemap.xml`, `robots.txt`, `llms.txt`, `humans.txt`, `.well-known/security.txt`, `manifest.json`, dynamic OpenGraph image generation (`/api/og`), and a public `/api/v1/*` JSON API with `ETag`/`304` support and `/api/v1/openapi.json`.
+- **Admin Dashboard (`/admin`)**: Protected by Argon2 password hashing and JWT authentication for managing articles (including one-click publish toggling), books, projects, portfolio timeline/skills, contact messages, comments, audit logs, live telemetry/analytics, and search index rebuilds.
+- **Observability & Resilience**: Built-in `/healthz` liveness check, `/readyz` readiness probe, `/metrics` endpoint (with in-flight, latency, and cache-hit counters), structured logging (`pretty` or `json`), circuit breakers, and thread-safe rate limiting.
 
 ---
 
@@ -107,7 +107,7 @@ The project is organized as a Cargo workspace with single-responsibility crates:
 | `analytics` | Page view tracking and analytics aggregation |
 | `auth` | Argon2 password hashing and JWT token issuance/verification |
 | `shared` | Cross-crate shared utilities and helpers |
-| `xtask` | Rust-native workspace automation (`check`, `sync-content`, `deploy`, `setup`) |
+| `xtask` | Rust-native workspace automation (`check`, `doctor`, `stats`, `sync-content`, `backup`, `restore`, `deploy`, `setup`) |
 | `hasher` | Standalone utility binary |
 
 ---
@@ -172,7 +172,7 @@ All personal data, configuration, and static publishing content live in `content
 - `/books`, `/books/:slug` & `/books/:slug/:chapter` — Multi-chapter digital books
 - `/resume`, `/experience`, `/career`, `/credentials` — Resume & career timeline
 - `/uses` — Hardware & software setup
-- `/tools` — Developer utilities (including Rust code runner)
+- `/tools` — Developer utilities (Rust code runner, SLA calculator, bandwidth/storage throughput converter)
 - `/search` — Full-text search
 - `/contact` — Contact form
 - `/login` — Admin sign-in
@@ -193,17 +193,30 @@ All personal data, configuration, and static publishing content live in `content
 - `GET /feed.json` — JSON Feed
 - `GET /sitemap.xml` — XML Sitemap
 - `GET /robots.txt` — Robots directives
+- `GET /llms.txt` — LLM-friendly site summary
+- `GET /humans.txt` — Author & stack credits
+- `GET /.well-known/security.txt` — Security contact & disclosure policy
 - `GET /manifest.json` — Web App Manifest
 - `GET /api/og` — Dynamic OpenGraph image endpoint
+- `GET /unsubscribe` — Newsletter unsubscribe endpoint
 - `GET /healthz` — Service & database health check
-- `GET /metrics` — Runtime & content metrics
+- `GET /readyz` — Readiness probe
+- `GET /metrics` — Runtime, HTTP, cache-hit, and content metrics
 
 ### Public REST API (`v1`)
+All `/api/v1/*` endpoints support `ETag` / `If-None-Match` (`304 Not Modified`) caching:
 - `GET /api/v1/articles`
 - `GET /api/v1/articles/:slug`
 - `GET /api/v1/projects`
+- `GET /api/v1/projects/:slug`
 - `GET /api/v1/books`
+- `GET /api/v1/books/:slug`
+- `GET /api/v1/books/:slug/:chapter`
+- `GET /api/v1/profile`
+- `GET /api/v1/timeline`
 - `GET /api/v1/skills`
+- `GET /api/v1/tags`
+- `GET /api/v1/search`
 - `GET /api/v1/stats`
 - `GET /api/v1/openapi.json`
 
@@ -240,9 +253,9 @@ All personal data, configuration, and static publishing content live in `content
    cargo leptos watch
    ```
 
-4. Run the full workspace test suite and verify both `ssr` and `hydrate` targets:
+4. Run workspace diagnostics, stats, and the full test/target check (`ssr` and `hydrate`):
    ```bash
-   cargo xtask check
+   cargo xtask stats && cargo xtask doctor && cargo xtask check
    ```
 
 ---
@@ -253,8 +266,15 @@ All personal data, configuration, and static publishing content live in `content
 | :--- | :--- | :--- |
 | `STOOLAP_DB_PATH` | Path to the embedded Stoolap database directory | `data/dev_site.stoolap` |
 | `JWT_SECRET` | Secret key used to sign `/admin` JWT tokens | `change-me-to-a-long-random-secret` |
+| `COOKIE_SECURE` | Set `false` for local HTTP; defaults to `true` when `site_url` is `https://` | `false` |
 | `ADMIN_EMAIL` | Optional: bootstraps an admin user on startup if absent | `admin@example.com` |
 | `ADMIN_PASSWORD` | Optional: password for the bootstrapped admin user | `change-me-strong-password` |
+| `CONTACT_WEBHOOK_URL` | Optional: webhook URL for contact form notifications | `""` |
+| `RESEND_API_KEY` | Optional: Resend HTTP API key for email notifications | `""` |
+| `NOTIFY_EMAIL` | Optional: recipient email for contact notifications | `admin@example.com` |
+| `MAIL_FROM` | Optional: sender address for Resend email notifications | `Portfolio <noreply@example.com>` |
+| `LOG_FORMAT` | Logging format: `pretty` (default) or `json` (production) | `pretty` |
+| `RUST_LOG` | Tracing log filter level | `info` |
 | `DOMAIN` | Deployment domain (used by `cargo xtask deploy` / `setup`) | `example.com` |
 | `IP_ADDRESSE` | Target server IP for `cargo xtask deploy` | `203.0.113.10` |
 | `USER` | SSH user for `cargo xtask deploy` | `ubuntu` |
@@ -267,7 +287,11 @@ All personal data, configuration, and static publishing content live in `content
 Workspace automation is implemented in Rust inside `xtask/`:
 
 - `cargo xtask check` — Runs `cargo test --workspace`, `cargo check -p ui --features hydrate`, and `cargo check -p app --features ssr`.
+- `cargo xtask doctor` — Verifies workspace config files, environment variables, and toolchain health.
+- `cargo xtask stats` — Prints workspace code and content statistics.
 - `cargo xtask sync-content` — Syncs `content/` (excluding `.search_index`) into `deploy/content/`.
+- `cargo xtask backup [--out-dir backups] [--keep 5]` — Creates a compressed `.tar.gz` backup of the Stoolap DB and `content/`.
+- `cargo xtask restore <archive> [--dest restored]` — Safely restores a backup `.tar.gz` archive into a target directory.
 - `cargo xtask deploy [--no-sync] [--use-system-tar]` — Reads `.env`, syncs content, packages `deploy/`, uploads via SSH, and runs server setup.
 - `cargo xtask setup [--domain ...] [--user ...] [--target-dir ...] [--bundle-dir ...] [--systemd]` — Server-side installation and `systemd` unit setup.
 
@@ -280,9 +304,10 @@ Configure `DOMAIN`, `IP_ADDRESSE`, `USER`, and `KEY` in `.env`, build the releas
 ```bash
 cargo xtask deploy
 ```
+`deploy/dev-site.service` configures `systemd` sandboxing (`NoNewPrivileges`, `ProtectSystem`, `PrivateTmp`, etc.).
 
 ### Option 2: Container + Pingap Reverse Proxy (`Dockerfile` & `compose.yml`)
-Compatible with **Kiri** and **Docker Compose**:
+Compatible with **Kiri** and **Docker Compose** (includes non-root container execution, Docker `HEALTHCHECK`, and compose service healthchecks):
 ```bash
 # Build & start web + Pingap reverse proxy
 kiri compose up -d
@@ -296,6 +321,7 @@ docker compose up -d
 ## Security & Performance
 
 - **Memory Safety**: `#![forbid(unsafe_code)]` enforced at the workspace level (`[workspace.lints.rust]`).
-- **Security Headers**: Responses include `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Permissions-Policy: camera=(), microphone=(), geolocation=()`.
-- **Authentication**: Passwords hashed with **Argon2**; sessions authenticated via **JWT**.
-- **Compression & Graceful Shutdown**: Full `tower-http` response compression and clean `SIGINT`/`SIGTERM` shutdown handling.
+- **Security Headers**: Responses include `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`, `Cross-Origin-Opener-Policy: same-origin`, `Strict-Transport-Security` (when `site_url` uses `https://`), and `X-Robots-Tag: noindex, nofollow` on `/admin` and `/login`.
+- **Authentication & Auditability**: Passwords hashed with **Argon2**; sessions authenticated via **JWT**; admin, comment, and contact actions recorded in `audit_logs`.
+- **Resilience & Limits**: 30-second request timeout returning `504 Gateway Timeout`, 8 MiB request body limit, thread-safe rate limiting, and in-memory circuit breakers for external upstream APIs.
+- **Caching & Compression**: Moka caching for filesystem articles, portfolio items, and feeds/sitemaps; `ETag`/`304` support on `/api/v1/*` endpoints; full `tower-http` response compression; and clean `SIGINT`/`SIGTERM` shutdown handling.
