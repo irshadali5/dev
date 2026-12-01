@@ -1219,3 +1219,213 @@ pub async fn delete_book_chapter(
         unreachable!()
     }
 }
+
+#[server(GetAdminUsers, "/api")]
+pub async fn get_admin_users() -> Result<Vec<domain::models::AdminUserSummary>, ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        let conn = expect_context::<database::DatabaseConnection>();
+        let repo = database::repositories::UserRepository::new(conn);
+        let users = repo
+            .get_all_users()
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        Ok(users
+            .into_iter()
+            .map(|u| domain::models::AdminUserSummary {
+                id: u.id,
+                email: u.email,
+                role: u.role,
+                created_at: u.created_at,
+                updated_at: u.updated_at,
+            })
+            .collect())
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        unreachable!()
+    }
+}
+
+#[server(CreateAdminUser, "/api")]
+pub async fn create_admin_user(
+    email: String,
+    password: String,
+    role: String,
+) -> Result<domain::models::AdminUserSummary, ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        let clean_email = email.trim().to_lowercase();
+        if clean_email.is_empty() || !clean_email.contains('@') {
+            return Err(ServerFnError::new("Please enter a valid email address."));
+        }
+        if password.len() < 8 {
+            return Err(ServerFnError::new("Password must be at least 8 characters."));
+        }
+        let clean_role = match role.trim().to_lowercase().as_str() {
+            "admin" => "admin",
+            "editor" => "editor",
+            "viewer" => "viewer",
+            _ => return Err(ServerFnError::new("Role must be admin, editor, or viewer.")),
+        };
+        let conn = expect_context::<database::DatabaseConnection>();
+        let repo = database::repositories::UserRepository::new(conn.clone());
+        if repo
+            .get_user_by_email(&clean_email)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?
+            .is_some()
+        {
+            return Err(ServerFnError::new("A user with this email already exists."));
+        }
+        let hash = auth::crypto::hash_password(&password)
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let created = repo
+            .add_user(&clean_email, &hash, clean_role)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let audit = database::repositories::AuditRepository::new(conn);
+        let _ = audit.record_event("create_user", &clean_email, "success").await;
+        Ok(domain::models::AdminUserSummary {
+            id: created.id,
+            email: created.email,
+            role: created.role,
+            created_at: created.created_at,
+            updated_at: created.updated_at,
+        })
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = (email, password, role);
+        unreachable!()
+    }
+}
+
+#[server(UpdateAdminUser, "/api")]
+pub async fn update_admin_user(
+    id: String,
+    email: String,
+    role: String,
+    new_password: Option<String>,
+) -> Result<(), ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        let uid = uuid::Uuid::parse_str(id.trim())
+            .map_err(|_| ServerFnError::new("Invalid user ID."))?;
+        let clean_email = email.trim().to_lowercase();
+        if clean_email.is_empty() || !clean_email.contains('@') {
+            return Err(ServerFnError::new("Please enter a valid email address."));
+        }
+        let clean_role = match role.trim().to_lowercase().as_str() {
+            "admin" => "admin",
+            "editor" => "editor",
+            "viewer" => "viewer",
+            _ => return Err(ServerFnError::new("Role must be admin, editor, or viewer.")),
+        };
+        let hash_opt = match new_password.as_deref().map(str::trim) {
+            Some(pw) if !pw.is_empty() => {
+                if pw.len() < 8 {
+                    return Err(ServerFnError::new("New password must be at least 8 characters."));
+                }
+                Some(
+                    auth::crypto::hash_password(pw)
+                        .map_err(|e| ServerFnError::new(e.to_string()))?,
+                )
+            }
+            _ => None,
+        };
+        let conn = expect_context::<database::DatabaseConnection>();
+        let repo = database::repositories::UserRepository::new(conn.clone());
+        repo.update_user(uid, &clean_email, clean_role, hash_opt.as_deref())
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let audit = database::repositories::AuditRepository::new(conn);
+        let _ = audit.record_event("update_user", &clean_email, "success").await;
+        Ok(())
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = (id, email, role, new_password);
+        unreachable!()
+    }
+}
+
+#[server(DeleteAdminUser, "/api")]
+pub async fn delete_admin_user(id: String) -> Result<(), ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        let current_admin = crate::auth::verify_admin_claims().await?;
+        let uid = uuid::Uuid::parse_str(id.trim())
+            .map_err(|_| ServerFnError::new("Invalid user ID."))?;
+        if current_admin.sub == uid.to_string() {
+            return Err(ServerFnError::new("You cannot delete your own active admin account."));
+        }
+        let conn = expect_context::<database::DatabaseConnection>();
+        let repo = database::repositories::UserRepository::new(conn.clone());
+        let all_users = repo
+            .get_all_users()
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let target_is_admin = all_users
+            .iter()
+            .any(|u| u.id == uid && u.role.eq_ignore_ascii_case("admin"));
+        let admin_count = all_users
+            .iter()
+            .filter(|u| u.role.eq_ignore_ascii_case("admin"))
+            .count();
+        if target_is_admin && admin_count <= 1 {
+            return Err(ServerFnError::new("Cannot delete the last remaining admin account."));
+        }
+        repo.delete_user(uid)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let audit = database::repositories::AuditRepository::new(conn);
+        let _ = audit.record_event("delete_user", &id, "success").await;
+        Ok(())
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = id;
+        unreachable!()
+    }
+}
+
+#[server(DeleteAuditLog, "/api")]
+pub async fn delete_audit_log(id: String) -> Result<(), ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        let conn = expect_context::<database::DatabaseConnection>();
+        let repo = database::repositories::AuditRepository::new(conn);
+        repo.delete_log(&id)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        Ok(())
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = id;
+        unreachable!()
+    }
+}
+
+#[server(ClearAuditLogs, "/api")]
+pub async fn clear_audit_logs() -> Result<(), ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        let conn = expect_context::<database::DatabaseConnection>();
+        let repo = database::repositories::AuditRepository::new(conn);
+        repo.clear_logs()
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        Ok(())
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        unreachable!()
+    }
+}
