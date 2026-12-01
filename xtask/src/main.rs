@@ -58,6 +58,36 @@ enum Commands {
         #[arg(long, default_value = "restored")]
         dest: PathBuf,
     },
+    /// Scaffold a new filesystem article under content/articles/<slug>/
+    NewArticle {
+        /// URL slug (e.g. "zero-copy-networking")
+        slug: String,
+        /// Human-readable article title
+        #[arg(long)]
+        title: String,
+        /// Short summary description
+        #[arg(long, default_value = "")]
+        description: String,
+        /// Comma-separated tags (e.g. "rust,systems")
+        #[arg(long, default_value = "rust")]
+        tags: String,
+    },
+    /// Scaffold a new filesystem project case study under content/projects/<slug>.{ron,md}
+    NewProject {
+        /// URL slug (e.g. "distributed-cache")
+        slug: String,
+        /// Human-readable project title
+        #[arg(long)]
+        title: String,
+        /// Short summary description
+        #[arg(long, default_value = "")]
+        description: String,
+        /// Comma-separated tags (e.g. "rust,distributed")
+        #[arg(long, default_value = "rust")]
+        tags: String,
+    },
+    /// Remove the cached Tantivy search index so it rebuilds cleanly on next startup
+    CleanIndex,
 }
 
 fn main() {
@@ -92,6 +122,19 @@ fn main() {
         Commands::Doctor => run_doctor(&root),
         Commands::Stats => run_stats(&root),
         Commands::Restore { archive, dest } => run_restore(&root, &archive, &dest),
+        Commands::NewArticle {
+            slug,
+            title,
+            description,
+            tags,
+        } => run_new_article(&root, &slug, &title, &description, &tags),
+        Commands::NewProject {
+            slug,
+            title,
+            description,
+            tags,
+        } => run_new_project(&root, &slug, &title, &description, &tags),
+        Commands::CleanIndex => run_clean_index(&root),
     };
 
     if let Err(err) = res {
@@ -707,6 +750,135 @@ fn run_restore(root: &Path, archive: &Path, dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
+
+fn validate_slug(slug: &str) -> Result<String, String> {
+    let trimmed = slug.trim().to_lowercase();
+    if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    {
+        return Err(format!(
+            "Invalid slug '{slug}': use lowercase ASCII letters, digits, and hyphens only"
+        ));
+    }
+    Ok(trimmed)
+}
+
+fn format_ron_tags(tags_csv: &str) -> String {
+    let items: Vec<String> = tags_csv
+        .split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!(""{}"", s.replace('"', "\"")))
+        .collect();
+    format!("[{}]", items.join(", "))
+}
+
+fn run_new_article(
+    root: &Path,
+    slug: &str,
+    title: &str,
+    description: &str,
+    tags: &str,
+) -> Result<(), String> {
+    let slug = validate_slug(slug)?;
+    let dir = root.join("content/articles").join(&slug);
+    if dir.exists() {
+        return Err(format!("Article directory already exists: {}", dir.display()));
+    }
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let meta = format!(
+        "(
+    slug: "{slug}",
+    title: "{}",
+    description: "{}",
+    published: true,
+    tags: {},
+    created_at: "{today}",
+)
+",
+        title.replace('"', "\""),
+        description.replace('"', "\""),
+        format_ron_tags(tags),
+    );
+    let md = format!("# {title}
+
+## Overview
+
+Write your technical deep-dive here.
+");
+
+    fs::write(dir.join("meta.ron"), meta).map_err(|e| e.to_string())?;
+    fs::write(dir.join("article.md"), md).map_err(|e| e.to_string())?;
+    println!("Created article scaffold at {}", dir.display());
+    Ok(())
+}
+
+fn run_new_project(
+    root: &Path,
+    slug: &str,
+    title: &str,
+    description: &str,
+    tags: &str,
+) -> Result<(), String> {
+    let slug = validate_slug(slug)?;
+    let dir = root.join("content/projects");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+    let ron_path = dir.join(format!("{slug}.ron"));
+    let md_path = dir.join(format!("{slug}.md"));
+    if ron_path.exists() || md_path.exists() {
+        return Err(format!("Project '{slug}' already exists in {}", dir.display()));
+    }
+
+    let now = chrono::Utc::now().to_rfc3339();
+    let ron = format!(
+        "(
+    slug: "{slug}",
+    title: "{}",
+    description: "{}",
+    tags: {},
+    created_at: "{now}",
+    github_url: None,
+    live_url: None,
+    architecture: Some("Describe core architecture"),
+    benchmarks: Some("Add benchmark results"),
+    lessons_learned: Some("Key engineering lessons"),
+)
+",
+        title.replace('"', "\""),
+        description.replace('"', "\""),
+        format_ron_tags(tags),
+    );
+    let md = format!("# {title}
+
+## Architecture
+
+## Benchmarks
+
+## Lessons Learned
+");
+
+    fs::write(&ron_path, ron).map_err(|e| e.to_string())?;
+    fs::write(&md_path, md).map_err(|e| e.to_string())?;
+    println!("Created project scaffold: {} and {}", ron_path.display(), md_path.display());
+    Ok(())
+}
+
+fn run_clean_index(root: &Path) -> Result<(), String> {
+    let index_dir = root.join("content/.search_index");
+    if index_dir.exists() {
+        fs::remove_dir_all(&index_dir).map_err(|e| format!("remove {}: {e}", index_dir.display()))?;
+        println!("Removed search index at {}", index_dir.display());
+    } else {
+        println!("No search index present at {}", index_dir.display());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -747,5 +919,12 @@ mod tests {
         assert!(validate_relative_archive_path("content/site_config.ron").is_ok());
         assert!(validate_relative_archive_path("../etc/passwd").is_err());
         assert!(validate_relative_archive_path("/abs/path").is_err());
+    }
+
+    #[test]
+    fn test_validate_slug() {
+        assert_eq!(validate_slug("rust-systems-01").unwrap(), "rust-systems-01");
+        assert!(validate_slug("../bad").is_err());
+        assert!(validate_slug("has space").is_err());
     }
 }
