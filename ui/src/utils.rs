@@ -10,7 +10,10 @@ pub fn enhance_prose_dom() {
         for i in 0..pres.length() {
             let Some(node) = pres.item(i) else { continue };
             let Ok(pre) = node.dyn_into::<web_sys::HtmlElement>() else { continue };
-            if pre.dataset().get("copyAttached").is_some() {
+            // Skip code blocks already wrapped by MarkdownService with a copy header.
+            if pre.class_name().contains("highlight-code")
+                || pre.dataset().get("copyAttached").is_some()
+            {
                 continue;
             }
             let _ = pre.dataset().set("copyAttached", "1");
@@ -62,6 +65,15 @@ pub fn enhance_prose_dom() {
             if h.dataset().get("anchorAttached").is_some() {
                 continue;
             }
+            // Skip headings that already include a server-rendered anchor link.
+            if h.query_selector(".heading-anchor")
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                let _ = h.dataset().set("anchorAttached", "1");
+                continue;
+            }
             let _ = h.dataset().set("anchorAttached", "1");
             let id = h.id();
             if id.is_empty() {
@@ -79,7 +91,6 @@ pub fn enhance_prose_dom() {
         }
     }
 }
-
 
 pub fn url_encode_query(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -113,56 +124,108 @@ pub fn estimate_html_reading_time(html: &str) -> u32 {
     words.div_ceil(200).max(1) as u32
 }
 
+/// Extracts `<h2>` and `<h3>` headings in document order as `(level, title, id)`.
 pub fn extract_toc_from_html(html: &str) -> Vec<(u8, String, String)> {
     let mut toc = Vec::new();
-    for (level, tag_open, tag_close) in [(2u8, "<h2 ", "</h2>"), (3u8, "<h3 ", "</h3>")] {
-        let mut rest = html;
-        while let Some(start) = rest.find(tag_open) {
-            let after_open = &rest[start..];
-            let Some(end) = after_open.find(tag_close) else { break };
-            let block = &after_open[..end];
-            if let Some(id_start) = block.find("id=\"") {
-                let id_rest = &block[id_start + 4..];
-                if let Some(id_end) = id_rest.find('"') {
-                    let id = id_rest[..id_end].to_string();
-                    if let Some(gt) = block.find('>') {
-                        let raw_text = &block[gt + 1..];
-                        let title = raw_text
-                            .split('<')
-                            .enumerate()
-                            .filter_map(|(i, s)| if i == 0 { Some(s) } else { s.split_once('>').map(|(_, t)| t) })
-                            .collect::<String>()
-                            .trim()
-                            .to_string();
-                        if !id.is_empty() && !title.is_empty() {
-                            toc.push((level, title, id));
-                        }
+    let mut pos = 0;
+
+    while pos < html.len() {
+        let rest = &html[pos..];
+        let next_h2 = rest.find("<h2 ");
+        let next_h3 = rest.find("<h3 ");
+
+        let (rel_start, level, tag_close) = match (next_h2, next_h3) {
+            (Some(a), Some(b)) if a <= b => (a, 2u8, "</h2>"),
+            (Some(_), Some(b)) => (b, 3u8, "</h3>"),
+            (Some(a), None) => (a, 2u8, "</h2>"),
+            (None, Some(b)) => (b, 3u8, "</h3>"),
+            (None, None) => break,
+        };
+
+        let after_open = &rest[rel_start..];
+        let Some(end) = after_open.find(tag_close) else {
+            break;
+        };
+        let block = &after_open[..end];
+        if let Some(id_start) = block.find("id=\"") {
+            let id_rest = &block[id_start + 4..];
+            if let Some(id_end) = id_rest.find('"') {
+                let id = id_rest[..id_end].to_string();
+                if let Some(gt) = block.find('>') {
+                    let raw_text = &block[gt + 1..];
+                    let title = raw_text
+                        .split('<')
+                        .enumerate()
+                        .filter_map(|(i, s)| {
+                            if i == 0 {
+                                Some(s)
+                            } else {
+                                s.split_once('>').map(|(_, t)| t)
+                            }
+                        })
+                        .collect::<String>()
+                        .trim_start_matches('#')
+                        .trim()
+                        .to_string();
+                    if !id.is_empty() && !title.is_empty() {
+                        toc.push((level, title, id));
                     }
                 }
             }
-            rest = &after_open[end + tag_close.len()..];
         }
+        pos += rel_start + end + tag_close.len();
     }
+
     toc
 }
 
-
 pub fn render_markdown_preview(md: &str) -> String {
-    use pulldown_cmark::{html, Options, Parser};
+    use pulldown_cmark::{html, CowStr, Event, Options, Parser};
+
+    const CALLOUTS: [(&str, &str, &str); 5] = [
+        ("[!NOTE]", "callout-note", "NOTE"),
+        ("[!TIP]", "callout-tip", "TIP"),
+        ("[!WARNING]", "callout-warning", "WARNING"),
+        ("[!CAUTION]", "callout-caution", "CAUTION"),
+        ("[!IMPORTANT]", "callout-important", "IMPORTANT"),
+    ];
+
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_FOOTNOTES);
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_TASKLISTS);
     options.insert(Options::ENABLE_HEADING_ATTRIBUTES);
-    let parser = Parser::new_ext(md, options);
-    let mut html_out = String::new();
-    html::push_html(&mut html_out, parser);
-    html_out
-        .replace("<p>[!NOTE]", r#"<div class="callout callout-note"><span class="callout-badge">NOTE</span><p>"#)
-        .replace("<p>[!TIP]", r#"<div class="callout callout-tip"><span class="callout-badge">TIP</span><p>"#)
-        .replace("<p>[!WARNING]", r#"<div class="callout callout-warning"><span class="callout-badge">WARNING</span><p>"#)
-        .replace("<p>[!CAUTION]", r#"<div class="callout callout-caution"><span class="callout-badge">CAUTION</span><p>"#)
-        .replace("<p>[!IMPORTANT]", r#"<div class="callout callout-important"><span class="callout-badge">IMPORTANT</span><p>"#)
-}
 
+    let parser = Parser::new_ext(md, options);
+    let mut events = Vec::new();
+    for event in parser {
+        if let Event::Text(ref text) = event {
+            let s = text.as_ref();
+            if let Some((marker, class_name, label)) =
+                CALLOUTS.iter().find(|(m, _, _)| s.starts_with(m))
+            {
+                events.push(Event::Html(CowStr::Boxed(
+                    format!(
+                        r#"<div class="callout {}"><span class="callout-badge">{}</span>"#,
+                        class_name, label
+                    )
+                    .into_boxed_str(),
+                )));
+                events.push(Event::Text(CowStr::Boxed(
+                    s.trim_start_matches(marker)
+                        .trim()
+                        .to_string()
+                        .into_boxed_str(),
+                )));
+                events.push(Event::Html(CowStr::Boxed("</div>".to_string().into_boxed_str())));
+                continue;
+            }
+        }
+        events.push(event);
+    }
+
+    let mut html_out = String::new();
+    html::push_html(&mut html_out, events.into_iter());
+    html_out
+}
