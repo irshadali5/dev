@@ -1,10 +1,21 @@
 use leptos::*;
 use leptos_meta::*;
+use leptos_router::*;
 use api::*;
 
 #[component]
 pub fn SearchPage() -> impl IntoView {
-    let (query, set_query) = create_signal("".to_string());
+    let query_map = use_query_map();
+    let initial_q = query_map.with_untracked(|m| m.get("q").cloned().unwrap_or_default());
+    let (query, set_query) = create_signal(initial_q);
+
+    create_effect(move |_| {
+        if let Some(q_param) = query_map.with(|m| m.get("q").cloned()) {
+            if query.get_untracked() != q_param {
+                set_query.set(q_param);
+            }
+        }
+    });
     let (selected_filter, set_selected_filter) = create_signal("All".to_string());
     
     let search_results = create_resource(move || query.get(), |q| async move { 
@@ -124,3 +135,107 @@ pub fn SearchPage() -> impl IntoView {
     }
 }
 
+#[component]
+pub fn BookmarksPage() -> impl IntoView {
+    let (items, set_items) = create_signal(Vec::<domain::models::BookmarkItem>::new());
+
+    create_effect(move |_| {
+        #[cfg(not(feature = "ssr"))]
+        {
+            if let Some(win) = web_sys::window() {
+                if let Ok(Some(storage)) = win.local_storage() {
+                    if let Ok(Some(raw)) = storage.get_item("dev_bookmarks") {
+                        if let Ok(parsed) =
+                            serde_json::from_str::<Vec<domain::models::BookmarkItem>>(&raw)
+                        {
+                            set_items.set(parsed);
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    let persist = move |next: &Vec<domain::models::BookmarkItem>| {
+        #[cfg(not(feature = "ssr"))]
+        {
+            if let Some(win) = web_sys::window() {
+                if let Ok(Some(storage)) = win.local_storage() {
+                    if let Ok(json) = serde_json::to_string(next) {
+                        let _ = storage.set_item("dev_bookmarks", &json);
+                    }
+                }
+            }
+        }
+        #[cfg(feature = "ssr")]
+        {
+            let _ = next;
+        }
+    };
+
+    view! {
+        <Title text="Saved Reading Bookmarks"/>
+        <div class="page-section container animate-fade-in" style="max-width: 860px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; flex-wrap: wrap; gap: 1rem;">
+                <div>
+                    <h1 class="page-title" style="margin-bottom: 0.25rem;">"Saved Bookmarks"</h1>
+                    <p class="text-muted" style="margin: 0;">"Articles and book chapters saved locally in your browser."</p>
+                </div>
+                {move || (!items.get().is_empty()).then(|| view! {
+                    <button
+                        type="button"
+                        class="btn btn-secondary"
+                        on:click=move |_| {
+                            let empty = Vec::new();
+                            persist(&empty);
+                            set_items.set(empty);
+                        }
+                    >"Clear All"</button>
+                })}
+            </div>
+
+            {move || {
+                let list = items.get();
+                if list.is_empty() {
+                    view! {
+                        <div class="glass-panel" style="padding: 2.5rem; text-align: center;">
+                            <p class="text-muted">"No bookmarks saved yet. Click the bookmark button on any article or book chapter to save it here."</p>
+                            <div style="display: flex; gap: 0.75rem; justify-content: center; margin-top: 1.25rem;">
+                                <A href="/articles" class="btn btn-primary">"Browse Articles"</A>
+                                <A href="/books" class="btn btn-secondary">"Browse Books"</A>
+                            </div>
+                        </div>
+                    }.into_view()
+                } else {
+                    view! {
+                        <div style="display: flex; flex-direction: column; gap: 0.85rem;">
+                            {list.into_iter().map(|b| {
+                                let rm_slug = b.slug.clone();
+                                view! {
+                                    <div class="glass-panel" style="padding: 1.25rem 1.5rem; display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap;">
+                                        <div>
+                                            <span class="tag" style="font-size: 0.75rem; margin-right: 0.5rem;">{b.doc_type}</span>
+                                            <A href=b.url class="text-link" style="font-weight: 600; font-size: 1.05rem;">{b.title}</A>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            class="btn btn-secondary"
+                                            style="font-size: 0.8rem;"
+                                            on:click=move |_| {
+                                                let target = rm_slug.clone();
+                                                set_items.update(|v| {
+                                                    v.retain(|item| item.slug != target);
+                                                    persist(v);
+                                                });
+                                            }
+                                        >"Remove"</button>
+                                    </div>
+                                }
+                            }).collect_view()}
+                        </div>
+                    }.into_view()
+                }
+            }}
+        </div>
+    }
+}
