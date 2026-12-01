@@ -48,6 +48,8 @@ enum Commands {
     },
     /// Verify workspace config files, environment variables, and toolchain health
     Doctor,
+    /// Print workspace code and content statistics
+    Stats,
     /// Safely restore a backup .tar.gz archive into a target directory
     Restore {
         /// Path to backup .tar.gz archive
@@ -88,6 +90,7 @@ fn main() {
         }
         Commands::Backup { out_dir, keep } => run_backup(&root, &out_dir, keep),
         Commands::Doctor => run_doctor(&root),
+        Commands::Stats => run_stats(&root),
         Commands::Restore { archive, dest } => run_restore(&root, &archive, &dest),
     };
 
@@ -545,6 +548,44 @@ fn prune_old_backups(dir: &Path, keep: usize) -> Result<(), String> {
     Ok(())
 }
 
+
+
+fn count_files_with_ext(dir: &Path, ext: &str) -> (usize, usize) {
+    let mut files = 0usize;
+    let mut lines = 0usize;
+    let Ok(entries) = fs::read_dir(dir) else {
+        return (0, 0);
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let name = entry.file_name();
+        if name == "target" || name == ".git" || name == ".search_index" {
+            continue;
+        }
+        if p.is_dir() {
+            let (f, l) = count_files_with_ext(&p, ext);
+            files += f;
+            lines += l;
+        } else if p.extension().and_then(|s| s.to_str()) == Some(ext) {
+            files += 1;
+            if let Ok(text) = fs::read_to_string(&p) {
+                lines += text.lines().count();
+            }
+        }
+    }
+    (files, lines)
+}
+
+fn run_stats(root: &Path) -> Result<(), String> {
+    let (rs_files, rs_lines) = count_files_with_ext(root, "rs");
+    let (md_files, md_lines) = count_files_with_ext(&root.join("content"), "md");
+    let (ron_files, _) = count_files_with_ext(&root.join("content"), "ron");
+    println!("Workspace Inventory ({}):", root.display());
+    println!("  Rust source files : {} ({} lines)", rs_files, rs_lines);
+    println!("  Markdown content  : {} ({} lines)", md_files, md_lines);
+    println!("  RON manifests     : {}", ron_files);
+    Ok(())
+}
 
 fn run_doctor(root: &Path) -> Result<(), String> {
     println!("Running workspace health diagnostics...");
