@@ -29,8 +29,13 @@ fn convert_callouts(html: &str) -> String {
 }
 
 fn main() {
-    let source = fs::read_to_string("/home/irshad/projects/clap-tutorial/index.html").unwrap();
-    let dest_dir = "/home/irshad/Projects/dev/content/books/clap-tutorial";
+    let mut args = std::env::args().skip(1);
+    let source_path = args.next().unwrap_or_else(|| "clap-tutorial/index.html".to_string());
+    let dest_dir = args.next().unwrap_or_else(|| "content/books/clap-tutorial".to_string());
+    let source = fs::read_to_string(&source_path).unwrap_or_else(|e| {
+        eprintln!("Failed to read {source_path}: {e}\nUsage: extract_clap [source_index.html] [dest_dir]");
+        std::process::exit(1);
+    });
     fs::create_dir_all(dest_dir).unwrap();
 
     let parts: Vec<&str> = source.split("<section class=\"section\" id=\"").collect();
