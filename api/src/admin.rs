@@ -503,10 +503,8 @@ fn escape_csv_cell(raw: &str) -> String {
     } else {
         raw.to_string()
     };
-    if safe.contains(',') || safe.contains('"') || safe.contains('
-') || safe.contains('
-') {
-        format!(""{}"", safe.replace('"', """"))
+    if safe.contains(',') || safe.contains('"') || safe.contains('\n') || safe.contains('\r') {
+        format!("\"{}\"", safe.replace('"', "\"\""))
     } else {
         safe
     }
@@ -952,6 +950,272 @@ pub async fn update_uses_config_ron(ron_content: String) -> Result<(), ServerFnE
     #[cfg(not(feature = "ssr"))]
     {
         let _ = ron_content;
+        unreachable!()
+    }
+}
+
+#[server(GetThemeConfigRon, "/api")]
+pub async fn get_theme_config_ron() -> Result<String, ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        let path = std::path::Path::new("content/theme.ron");
+        if path.exists() {
+            std::fs::read_to_string(path).map_err(|e| ServerFnError::new(e.to_string()))
+        } else {
+            let cfg = domain::models::ThemeConfig::default();
+            ron::ser::to_string_pretty(&cfg, ron::ser::PrettyConfig::default())
+                .map_err(|e| ServerFnError::new(e.to_string()))
+        }
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        unreachable!()
+    }
+}
+
+#[server(UpdateThemeConfigRon, "/api")]
+pub async fn update_theme_config_ron(ron_content: String) -> Result<(), ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        let parsed: domain::models::ThemeConfig = ron::from_str(&ron_content)
+            .map_err(|e| ServerFnError::new(format!("Invalid ThemeConfig RON: {}", e)))?;
+        if parsed.presets.is_empty() {
+            return Err(ServerFnError::new("ThemeConfig must include at least one preset."));
+        }
+        let pretty = ron::ser::to_string_pretty(&parsed, ron::ser::PrettyConfig::default())
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        std::fs::create_dir_all("content").map_err(|e| ServerFnError::new(e.to_string()))?;
+        std::fs::write("content/theme.ron", pretty)
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let conn = expect_context::<database::DatabaseConnection>();
+        invalidate_and_reindex(conn, "update_theme_config", "content/theme.ron").await;
+        Ok(())
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = ron_content;
+        unreachable!()
+    }
+}
+
+#[server(UpdateThemeStructured, "/api")]
+pub async fn update_theme_structured(config: domain::models::ThemeConfig) -> Result<String, ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        if config.presets.is_empty() {
+            return Err(ServerFnError::new("ThemeConfig must include at least one preset."));
+        }
+        let pretty = ron::ser::to_string_pretty(&config, ron::ser::PrettyConfig::default())
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        std::fs::create_dir_all("content").map_err(|e| ServerFnError::new(e.to_string()))?;
+        std::fs::write("content/theme.ron", &pretty)
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let conn = expect_context::<database::DatabaseConnection>();
+        invalidate_and_reindex(conn, "update_theme_studio", "content/theme.ron").await;
+        Ok(pretty)
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = config;
+        unreachable!()
+    }
+}
+
+#[server(ResetThemeConfig, "/api")]
+pub async fn reset_theme_config() -> Result<domain::models::ThemeConfig, ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        let defaults = domain::models::ThemeConfig::default();
+        let pretty = ron::ser::to_string_pretty(&defaults, ron::ser::PrettyConfig::default())
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        std::fs::create_dir_all("content").map_err(|e| ServerFnError::new(e.to_string()))?;
+        std::fs::write("content/theme.ron", pretty)
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let conn = expect_context::<database::DatabaseConnection>();
+        invalidate_and_reindex(conn, "reset_theme_config", "content/theme.ron").await;
+        Ok(defaults)
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        unreachable!()
+    }
+}
+
+#[server(GetResumeConfigRon, "/api")]
+pub async fn get_resume_config_ron() -> Result<String, ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        let path = std::path::Path::new("content/resume.ron");
+        if path.exists() {
+            std::fs::read_to_string(path).map_err(|e| ServerFnError::new(e.to_string()))
+        } else {
+            Ok("Resume(\n    summary: \"\",\n)".to_string())
+        }
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        unreachable!()
+    }
+}
+
+#[server(UpdateResumeConfigRon, "/api")]
+pub async fn update_resume_config_ron(ron_content: String) -> Result<(), ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        let _: ron::Value = ron::from_str(&ron_content)
+            .map_err(|e| ServerFnError::new(format!("Invalid Resume RON syntax: {}", e)))?;
+        std::fs::create_dir_all("content").map_err(|e| ServerFnError::new(e.to_string()))?;
+        std::fs::write("content/resume.ron", &ron_content)
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let conn = expect_context::<database::DatabaseConnection>();
+        invalidate_and_reindex(conn, "update_resume_config", "content/resume.ron").await;
+        Ok(())
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = ron_content;
+        unreachable!()
+    }
+}
+
+#[cfg(feature = "ssr")]
+fn validate_safe_slug(input: &str, label: &str) -> Result<(), ServerFnError> {
+    if input.is_empty()
+        || input.contains("..")
+        || input.contains('/')
+        || input.contains('\\')
+        || !input
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(ServerFnError::new(format!(
+            "Invalid {}: use only letters, digits, hyphens, and underscores.",
+            label
+        )));
+    }
+    Ok(())
+}
+
+#[server(GetBookChapterMarkdown, "/api")]
+pub async fn get_book_chapter_markdown(
+    book_slug: String,
+    chapter_slug: String,
+) -> Result<String, ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        validate_safe_slug(&book_slug, "book slug")?;
+        validate_safe_slug(&chapter_slug, "chapter slug")?;
+        let path = std::path::PathBuf::from("content/books")
+            .join(&book_slug)
+            .join(format!("{}.md", chapter_slug));
+        if !path.exists() {
+            return Err(ServerFnError::new("Chapter markdown file not found."));
+        }
+        std::fs::read_to_string(&path).map_err(|e| ServerFnError::new(e.to_string()))
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = (book_slug, chapter_slug);
+        unreachable!()
+    }
+}
+
+#[server(SaveBookChapterMarkdown, "/api")]
+pub async fn save_book_chapter_markdown(
+    book_slug: String,
+    chapter_slug: String,
+    markdown_content: String,
+) -> Result<(), ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        validate_safe_slug(&book_slug, "book slug")?;
+        validate_safe_slug(&chapter_slug, "chapter slug")?;
+        let dir = std::path::PathBuf::from("content/books").join(&book_slug);
+        std::fs::create_dir_all(&dir).map_err(|e| ServerFnError::new(e.to_string()))?;
+        let chapter_path = dir.join(format!("{}.md", chapter_slug));
+        std::fs::write(&chapter_path, &markdown_content)
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+
+        // Ensure chapter is listed in book.ron if book.ron exists
+        let meta_path = dir.join("book.ron");
+        if meta_path.exists() {
+            if let Ok(raw) = std::fs::read_to_string(&meta_path) {
+                if let Ok(mut meta) = ron::from_str::<domain::models::BookMeta>(&raw) {
+                    if !meta.chapters.iter().any(|c| c == &chapter_slug) {
+                        meta.chapters.push(chapter_slug.clone());
+                        if let Ok(pretty) =
+                            ron::ser::to_string_pretty(&meta, ron::ser::PrettyConfig::default())
+                        {
+                            let _ = std::fs::write(&meta_path, pretty);
+                        }
+                    }
+                }
+            }
+        }
+        let conn = expect_context::<database::DatabaseConnection>();
+        invalidate_and_reindex(
+            conn,
+            "save_book_chapter",
+            &format!("{}/{}", book_slug, chapter_slug),
+        )
+        .await;
+        Ok(())
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = (book_slug, chapter_slug, markdown_content);
+        unreachable!()
+    }
+}
+
+#[server(DeleteBookChapter, "/api")]
+pub async fn delete_book_chapter(
+    book_slug: String,
+    chapter_slug: String,
+) -> Result<(), ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        validate_safe_slug(&book_slug, "book slug")?;
+        validate_safe_slug(&chapter_slug, "chapter slug")?;
+        let dir = std::path::PathBuf::from("content/books").join(&book_slug);
+        let chapter_path = dir.join(format!("{}.md", chapter_slug));
+        if chapter_path.exists() {
+            std::fs::remove_file(&chapter_path).map_err(|e| ServerFnError::new(e.to_string()))?;
+        }
+        let meta_path = dir.join("book.ron");
+        if meta_path.exists() {
+            if let Ok(raw) = std::fs::read_to_string(&meta_path) {
+                if let Ok(mut meta) = ron::from_str::<domain::models::BookMeta>(&raw) {
+                    meta.chapters.retain(|c| c != &chapter_slug);
+                    if let Ok(pretty) =
+                        ron::ser::to_string_pretty(&meta, ron::ser::PrettyConfig::default())
+                    {
+                        let _ = std::fs::write(&meta_path, pretty);
+                    }
+                }
+            }
+        }
+        let conn = expect_context::<database::DatabaseConnection>();
+        invalidate_and_reindex(
+            conn,
+            "delete_book_chapter",
+            &format!("{}/{}", book_slug, chapter_slug),
+        )
+        .await;
+        Ok(())
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = (book_slug, chapter_slug);
         unreachable!()
     }
 }
