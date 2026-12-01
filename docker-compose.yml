@@ -21,6 +21,12 @@ services:
     volumes:
       - ./content:/app/content
       - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
   # Pingap: Pure Rust reverse proxy & API gateway (Cloudflare Pingora engine)
   proxy:
@@ -31,4 +37,5 @@ services:
       - ./pingap.toml:/opt/pingap/conf/pingap.toml
       - ./data/pingap:/opt/pingap/data
     depends_on:
-      - web
+      web:
+        condition: service_healthy
