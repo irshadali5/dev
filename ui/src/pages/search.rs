@@ -215,7 +215,7 @@ pub fn BookmarksPage() -> impl IntoView {
                                     <div class="glass-panel" style="padding: 1.25rem 1.5rem; display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap;">
                                         <div>
                                             <span class="tag" style="font-size: 0.75rem; margin-right: 0.5rem;">{b.doc_type}</span>
-                                            <A href=b.url class="text-link" style="font-weight: 600; font-size: 1.05rem;">{b.title}</A>
+                                            <A href=b.url class="text-link" attr:style="font-weight: 600; font-size: 1.05rem;">{b.title}</A>
                                         </div>
                                         <button
                                             type="button"
