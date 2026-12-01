@@ -27,4 +27,22 @@ mod tests {
         let p_json = serde_json::to_string(&playground).expect("Playground serialize failed");
         assert!(p_json.contains("42"));
     }
+
+    #[test]
+    fn test_models_ron_serialization() {
+        let overview = SystemOverview {
+            total_views: 420,
+            unread_messages: 2,
+            pending_comments: 1,
+            subscribers: 50,
+            articles_count: 10,
+            projects_count: 6,
+            books_count: 4,
+            skills_count: 25,
+        };
+        let ron_str = ron::ser::to_string_pretty(&overview, ron::ser::PrettyConfig::default())
+            .expect("RON serialization failed");
+        let parsed: SystemOverview = ron::from_str(&ron_str).expect("RON deserialization failed");
+        assert_eq!(overview, parsed);
+    }
 }
