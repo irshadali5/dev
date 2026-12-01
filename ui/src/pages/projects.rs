@@ -113,8 +113,8 @@ pub fn ProjectsPage() -> impl IntoView {
                                                                 {if has_case_study {
                                                                     Some(view! { <A href=case_study_url class="btn btn-primary">"Case Study &rarr;"</A> })
                                                                 } else { None }}
-                                                                {p.github_url.map(|url| view! { <a href=url target="_blank" class="project-link" style="font-size: 0.85rem;">"GitHub &nearr;"</a> })}
-                                                                {p.live_url.map(|url| view! { <a href=url target="_blank" class="project-link" style="font-size: 0.85rem;">"Live Demo &nearr;"</a> })}
+                                                                {p.github_url.map(|url| view! { <a href=url target="_blank" rel="noopener noreferrer" class="project-link" style="font-size: 0.85rem;">"GitHub &nearr;"</a> })}
+                                                                {p.live_url.map(|url| view! { <a href=url target="_blank" rel="noopener noreferrer" class="project-link" style="font-size: 0.85rem;">"Live Demo &nearr;"</a> })}
                                                             </div>
                                                         </div>
                                                     }
@@ -201,8 +201,8 @@ pub fn ProjectDetailPage() -> impl IntoView {
                                 </div>
 
                                 <div style="display: flex; gap: 1rem; flex-wrap: wrap; margin-top: 1.5rem; border-top: 1px solid var(--border); padding-top: 1.25rem; align-items: center;">
-                                    {p.github_url.map(|url| view! { <a href=url target="_blank" class="btn btn-primary">"View on GitHub &nearr;"</a> })}
-                                    {p.live_url.map(|url| view! { <a href=url target="_blank" class="btn btn-secondary">"Live Demo &nearr;"</a> })}
+                                    {p.github_url.map(|url| view! { <a href=url target="_blank" rel="noopener noreferrer" class="btn btn-primary">"View on GitHub &nearr;"</a> })}
+                                    {p.live_url.map(|url| view! { <a href=url target="_blank" rel="noopener noreferrer" class="btn btn-secondary">"Live Demo &nearr;"</a> })}
                                     <ClapButton slug=p.slug.clone()/>
                                 </div>
                             </div>
