@@ -187,6 +187,7 @@ All personal data, configuration, and static publishing content live in `content
 - `/admin/projects` — Project CRUD
 - `/admin/articles` — Article CRUD
 - `/admin/books` — Book CRUD
+- `/admin/users` — Admin user management
 - `/admin/settings` — Site settings (`site_config.ron`, `home.ron`, `uses.ron`, and `about.md` live editors), RON export, and search index rebuild
 
 ### Feeds, SEO & Observability
