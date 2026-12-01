@@ -4,8 +4,12 @@ use domain::models::Article;
 use crate::auth::verify_admin;
 
 #[cfg(feature = "ssr")]
-async fn invalidate_and_reindex(conn: database::DatabaseConnection) {
+async fn invalidate_and_reindex(conn: database::DatabaseConnection, action: &str, target: &str) {
     shared::MemoryCache::invalidate_all();
+    articles::service::invalidate_fs_articles_cache();
+    portfolio::service::invalidate_fs_projects_cache();
+    let audit_repo = database::repositories::AuditRepository::new(conn.clone());
+    let _ = audit_repo.record_event(action, target, "success").await;
     if let Some(ss) = use_context::<search::SearchService>() {
         let _ = ss.index_articles(conn).await;
     }
@@ -94,7 +98,7 @@ pub async fn add_project(slug: String, title: String, description: String, conte
         let repo = ProjectRepository::new(conn.clone());
         repo.add_project(&slug, &title, &description, &content_html, github_url, live_url)
             .await.map_err(|e| ServerFnError::new(e.to_string()))?;
-        invalidate_and_reindex(conn).await;
+        invalidate_and_reindex(conn, "add_project", &slug).await;
         Ok(())
     }
     #[cfg(not(feature = "ssr"))]
@@ -113,7 +117,7 @@ pub async fn delete_project(id: String) -> Result<(), ServerFnError> {
         let repo = ProjectRepository::new(conn.clone());
         let uuid = uuid::Uuid::parse_str(&id).map_err(|e| ServerFnError::new(e.to_string()))?;
         repo.delete_project(uuid).await.map_err(|e| ServerFnError::new(e.to_string()))?;
-        invalidate_and_reindex(conn).await;
+        invalidate_and_reindex(conn, "delete_project", &id).await;
         Ok(())
     }
     #[cfg(not(feature = "ssr"))]
@@ -147,7 +151,7 @@ pub async fn add_article(slug: String, title: String, description: String, body:
         let html_body = markdown::MarkdownService::parse_to_html(&body);
         repo.add_article(&final_slug, &title, &description, &html_body, published, author_id)
             .await.map_err(|e| ServerFnError::new(e.to_string()))?;
-        invalidate_and_reindex(conn).await;
+        invalidate_and_reindex(conn, "add_article", &final_slug).await;
         Ok(())
     }
     #[cfg(not(feature = "ssr"))]
@@ -166,7 +170,7 @@ pub async fn delete_article(id: String) -> Result<(), ServerFnError> {
         let repo = ArticleRepository::new(conn.clone());
         let uuid = uuid::Uuid::parse_str(&id).map_err(|e| ServerFnError::new(e.to_string()))?;
         repo.delete_article(uuid).await.map_err(|e| ServerFnError::new(e.to_string()))?;
-        invalidate_and_reindex(conn).await;
+        invalidate_and_reindex(conn, "delete_article", &id).await;
         Ok(())
     }
     #[cfg(not(feature = "ssr"))]
@@ -186,7 +190,7 @@ pub async fn add_book(slug: String, title: String, description: Option<String>) 
         let author_id = uuid::Uuid::nil();
         repo.add_book(&slug, &title, description, author_id)
             .await.map_err(|e| ServerFnError::new(e.to_string()))?;
-        invalidate_and_reindex(conn).await;
+        invalidate_and_reindex(conn, "add_book", &slug).await;
         Ok(())
     }
     #[cfg(not(feature = "ssr"))]
@@ -206,7 +210,7 @@ pub async fn update_project(id: String, slug: String, title: String, description
         let uuid = uuid::Uuid::parse_str(&id).map_err(|e| ServerFnError::new(e.to_string()))?;
         repo.update_project(uuid, &slug, &title, &description, &content_html, github_url, live_url)
             .await.map_err(|e| ServerFnError::new(e.to_string()))?;
-        invalidate_and_reindex(conn).await;
+        invalidate_and_reindex(conn, "update_project", &slug).await;
         Ok(())
     }
     #[cfg(not(feature = "ssr"))]
@@ -245,7 +249,7 @@ pub async fn update_article(id: String, slug: String, title: String, description
         let html_body = markdown::MarkdownService::parse_to_html(&body);
         repo.update_article(uuid, &slug, &title, &description, &html_body, published)
             .await.map_err(|e| ServerFnError::new(e.to_string()))?;
-        invalidate_and_reindex(conn).await;
+        invalidate_and_reindex(conn, "update_article", &slug).await;
         Ok(())
     }
     #[cfg(not(feature = "ssr"))]
@@ -265,7 +269,7 @@ pub async fn update_book(id: String, slug: String, title: String, description: O
         let uuid = uuid::Uuid::parse_str(&id).map_err(|e| ServerFnError::new(e.to_string()))?;
         repo.update_book(uuid, &slug, &title, description)
             .await.map_err(|e| ServerFnError::new(e.to_string()))?;
-        invalidate_and_reindex(conn).await;
+        invalidate_and_reindex(conn, "update_book", &slug).await;
         Ok(())
     }
     #[cfg(not(feature = "ssr"))]
@@ -284,7 +288,7 @@ pub async fn delete_book(id: String) -> Result<(), ServerFnError> {
         let repo = BookRepository::new(conn.clone());
         let uuid = uuid::Uuid::parse_str(&id).map_err(|e| ServerFnError::new(e.to_string()))?;
         repo.delete_book(uuid).await.map_err(|e| ServerFnError::new(e.to_string()))?;
-        invalidate_and_reindex(conn).await;
+        invalidate_and_reindex(conn, "delete_book", &id).await;
         Ok(())
     }
     #[cfg(not(feature = "ssr"))]
@@ -398,6 +402,11 @@ pub async fn clear_cache() -> Result<(), ServerFnError> {
     {
         verify_admin().await?;
         shared::MemoryCache::invalidate_all();
+        articles::service::invalidate_fs_articles_cache();
+        portfolio::service::invalidate_fs_projects_cache();
+        let conn = expect_context::<database::DatabaseConnection>();
+        let audit_repo = database::repositories::AuditRepository::new(conn);
+        let _ = audit_repo.record_event("clear_cache", "memory_cache", "success").await;
         Ok(())
     }
     #[cfg(not(feature = "ssr"))]
@@ -463,6 +472,187 @@ pub async fn get_system_overview() -> Result<domain::models::SystemOverview, Ser
     }
     #[cfg(not(feature = "ssr"))]
     {
+        unreachable!()
+    }
+}
+
+#[cfg(feature = "ssr")]
+fn escape_csv_cell(raw: &str) -> String {
+    let safe = if raw.starts_with('=')
+        || raw.starts_with('+')
+        || raw.starts_with('-')
+        || raw.starts_with('@')
+    {
+        format!("'{}", raw)
+    } else {
+        raw.to_string()
+    };
+    if safe.contains(',') || safe.contains('"') || safe.contains('
+') || safe.contains('
+') {
+        format!(""{}"", safe.replace('"', """"))
+    } else {
+        safe
+    }
+}
+
+#[server(DeleteMedia, "/api")]
+pub async fn delete_media(filename: String) -> Result<(), ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        let trimmed = filename.trim().trim_start_matches("/media/");
+        if trimmed.is_empty()
+            || trimmed == "README.md"
+            || trimmed.contains('/')
+            || trimmed.contains('\\')
+            || trimmed.contains("..")
+            || trimmed.contains('\0')
+        {
+            return Err(ServerFnError::new("Invalid media filename".to_string()));
+        }
+        let target = std::path::Path::new("content/assets").join(trimmed);
+        if !target.is_file() {
+            return Err(ServerFnError::new("Media file not found".to_string()));
+        }
+        std::fs::remove_file(&target).map_err(|e| ServerFnError::new(e.to_string()))?;
+        let conn = expect_context::<database::DatabaseConnection>();
+        let audit_repo = database::repositories::AuditRepository::new(conn);
+        let _ = audit_repo.record_event("delete_media", trimmed, "success").await;
+        Ok(())
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = filename;
+        unreachable!()
+    }
+}
+
+#[server(GetAuditLogs, "/api")]
+pub async fn get_audit_logs(
+    limit: Option<usize>,
+) -> Result<Vec<domain::models::AuditLogEntry>, ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        let conn = expect_context::<database::DatabaseConnection>();
+        let repo = database::repositories::AuditRepository::new(conn);
+        repo.get_recent_logs(limit.unwrap_or(20))
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = limit;
+        unreachable!()
+    }
+}
+
+#[server(ExportSubscribersCsv, "/api")]
+pub async fn export_subscribers_csv() -> Result<String, ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        let conn = expect_context::<database::DatabaseConnection>();
+        let repo = database::repositories::NewsletterRepository::new(conn.clone());
+        let subs = repo
+            .get_subscribers()
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+
+        let mut csv = String::from("id,email,is_active,subscribed_at
+");
+        for s in &subs {
+            csv.push_str(&format!(
+                "{},{},{},{}
+",
+                escape_csv_cell(&s.id.to_string()),
+                escape_csv_cell(&s.email),
+                s.is_active,
+                escape_csv_cell(&s.subscribed_at.to_rfc3339())
+            ));
+        }
+
+        let audit_repo = database::repositories::AuditRepository::new(conn);
+        let _ = audit_repo
+            .record_event("export_subscribers_csv", &format!("{} rows", subs.len()), "success")
+            .await;
+        Ok(csv)
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        unreachable!()
+    }
+}
+
+#[server(ExportContentJson, "/api")]
+pub async fn export_content_json() -> Result<String, ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        use database::repositories::{
+            ArticleRepository, BookRepository, CommentRepository, ContactRepository,
+            NewsletterRepository, PortfolioRepository, ProjectRepository,
+        };
+
+        let conn = expect_context::<database::DatabaseConnection>();
+        let articles = ArticleRepository::new(conn.clone()).get_all_articles().await.unwrap_or_default();
+        let projects = ProjectRepository::new(conn.clone()).get_all_projects().await.unwrap_or_default();
+        let books = BookRepository::new(conn.clone()).get_all_books().await.unwrap_or_default();
+        let skills = PortfolioRepository::new(conn.clone()).get_skills().await.unwrap_or_default();
+        let timeline = PortfolioRepository::new(conn.clone()).get_timeline_items().await.unwrap_or_default();
+        let comments = CommentRepository::new(conn.clone()).get_all_comments().await.unwrap_or_default();
+        let messages = ContactRepository::new(conn.clone()).get_messages().await.unwrap_or_default();
+        let subscribers = NewsletterRepository::new(conn.clone()).get_subscribers().await.unwrap_or_default();
+
+        let snapshot = serde_json::json!({
+            "exported_at": chrono::Utc::now().to_rfc3339(),
+            "articles": articles,
+            "projects": projects,
+            "books": books,
+            "skills": skills,
+            "timeline": timeline,
+            "comments": comments,
+            "contact_messages": messages,
+            "newsletter_subscribers": subscribers,
+        });
+
+        let audit_repo = database::repositories::AuditRepository::new(conn);
+        let _ = audit_repo
+            .record_event("export_content_json", "full_snapshot", "success")
+            .await;
+
+        serde_json::to_string_pretty(&snapshot).map_err(|e| ServerFnError::new(e.to_string()))
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        unreachable!()
+    }
+}
+
+#[server(ToggleArticlePublished, "/api")]
+pub async fn toggle_article_published(id: String, published: bool) -> Result<(), ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        use database::repositories::ArticleRepository;
+        let conn = expect_context::<database::DatabaseConnection>();
+        let repo = ArticleRepository::new(conn.clone());
+        let uuid = uuid::Uuid::parse_str(&id).map_err(|e| ServerFnError::new(e.to_string()))?;
+        repo.set_article_published(uuid, published)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        invalidate_and_reindex(
+            conn,
+            if published { "publish_article" } else { "unpublish_article" },
+            &id,
+        )
+        .await;
+        Ok(())
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = (id, published);
         unreachable!()
     }
 }
