@@ -291,7 +291,7 @@ pub async fn finish_passkey_registration(
             return Err(ServerFnError::new("Challenge user mismatch".to_string()));
         }
 
-        let cred_id_b64 = auth::webauthn::encode_credential_id(passkey.cred_id().as_slice());
+        let cred_id_b64 = auth::webauthn::encode_credential_id(passkey.cred_id().as_ref());
         let passkey_json =
             serde_json::to_string(&passkey).map_err(|e| ServerFnError::new(e.to_string()))?;
         let final_label = if label.trim().is_empty() {
