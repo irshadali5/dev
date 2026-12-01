@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 image = { workspace = true }
 webp = { workspace = true }
+jxl-image-rs-integration = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 walkdir = { workspace = true }
