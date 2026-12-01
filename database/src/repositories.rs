@@ -143,7 +143,11 @@ impl ArticleRepository {
         let tags_str: Option<String> = row.get(9).ok();
 
         let tags = tags_str
-            .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+            .and_then(|s| {
+                ron::from_str::<Vec<String>>(&s)
+                    .ok()
+                    .or_else(|| serde_json::from_str::<Vec<String>>(&s).ok())
+            })
             .unwrap_or_default();
 
         Ok(Article {
@@ -211,14 +215,30 @@ impl ArticleRepository {
         published: bool,
         author_id: Uuid,
     ) -> DbResult<Article> {
+        self.add_article_with_tags(slug, title, description, body, published, author_id, &[])
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn add_article_with_tags(
+        &self,
+        slug: &str,
+        title: &str,
+        description: &str,
+        body: &str,
+        published: bool,
+        author_id: Uuid,
+        tags: &[String],
+    ) -> DbResult<Article> {
         let db = self.conn.inner();
         let id = Uuid::new_v4();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
         let pub_int = if published { 1 } else { 0 };
+        let tags_ron = ron::to_string(tags).unwrap_or_else(|_| "[]".to_string());
 
         let sql = format!(
-            "INSERT INTO articles (id, slug, title, description, body, published, author_id, created_at, updated_at, tags) VALUES ('{}', '{}', '{}', '{}', '{}', {}, '{}', '{}', '{}', '[]')",
+            "INSERT INTO articles (id, slug, title, description, body, published, author_id, created_at, updated_at, tags) VALUES ('{}', '{}', '{}', '{}', '{}', {}, '{}', '{}', '{}', '{}')",
             id,
             sql_escape(slug),
             sql_escape(title),
@@ -227,7 +247,8 @@ impl ArticleRepository {
             pub_int,
             author_id,
             now_str,
-            now_str
+            now_str,
+            sql_escape(&tags_ron)
         );
         db.execute(&sql, ())?;
 
@@ -241,7 +262,7 @@ impl ArticleRepository {
             author_id,
             created_at: now,
             updated_at: now,
-            tags: vec![],
+            tags: tags.to_vec(),
         })
     }
 
@@ -254,20 +275,50 @@ impl ArticleRepository {
         body: &str,
         published: bool,
     ) -> DbResult<()> {
+        self.update_article_with_tags(id, slug, title, description, body, published, None)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_article_with_tags(
+        &self,
+        id: Uuid,
+        slug: &str,
+        title: &str,
+        description: &str,
+        body: &str,
+        published: bool,
+        tags: Option<&[String]>,
+    ) -> DbResult<()> {
         let db = self.conn.inner();
         let now_str = Utc::now().to_rfc3339();
         let pub_int = if published { 1 } else { 0 };
 
-        let sql = format!(
-            "UPDATE articles SET slug = '{}', title = '{}', description = '{}', body = '{}', published = {}, updated_at = '{}' WHERE id = '{}'",
-            sql_escape(slug),
-            sql_escape(title),
-            sql_escape(description),
-            sql_escape(body),
-            pub_int,
-            now_str,
-            id
-        );
+        let sql = if let Some(t) = tags {
+            let tags_ron = ron::to_string(t).unwrap_or_else(|_| "[]".to_string());
+            format!(
+                "UPDATE articles SET slug = '{}', title = '{}', description = '{}', body = '{}', published = {}, tags = '{}', updated_at = '{}' WHERE id = '{}'",
+                sql_escape(slug),
+                sql_escape(title),
+                sql_escape(description),
+                sql_escape(body),
+                pub_int,
+                sql_escape(&tags_ron),
+                now_str,
+                id
+            )
+        } else {
+            format!(
+                "UPDATE articles SET slug = '{}', title = '{}', description = '{}', body = '{}', published = {}, updated_at = '{}' WHERE id = '{}'",
+                sql_escape(slug),
+                sql_escape(title),
+                sql_escape(description),
+                sql_escape(body),
+                pub_int,
+                now_str,
+                id
+            )
+        };
         db.execute(&sql, ())?;
         Ok(())
     }
@@ -667,6 +718,34 @@ impl PortfolioRepository {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_timeline_item(
+        &self,
+        id: Uuid,
+        item_type: &str,
+        title: &str,
+        organization: &str,
+        period: &str,
+        description: &str,
+        order_index: i32,
+    ) -> DbResult<()> {
+        let db = self.conn.inner();
+        let now_str = Utc::now().to_rfc3339();
+        let sql = format!(
+            "UPDATE timeline_items SET item_type = '{}', title = '{}', organization = '{}', period = '{}', description = '{}', order_index = {}, updated_at = '{}' WHERE id = '{}'",
+            sql_escape(item_type),
+            sql_escape(title),
+            sql_escape(organization),
+            sql_escape(period),
+            sql_escape(description),
+            order_index,
+            now_str,
+            id
+        );
+        db.execute(&sql, ())?;
+        Ok(())
+    }
+
     pub async fn delete_timeline_item(&self, id: Uuid) -> DbResult<()> {
         let db = self.conn.inner();
         let sql = format!("DELETE FROM timeline_items WHERE id = '{}'", id);
@@ -729,6 +808,27 @@ impl PortfolioRepository {
             created_at: now,
             updated_at: now,
         })
+    }
+
+    pub async fn update_skill(
+        &self,
+        id: Uuid,
+        category: &str,
+        name: &str,
+        order_index: i32,
+    ) -> DbResult<()> {
+        let db = self.conn.inner();
+        let now_str = Utc::now().to_rfc3339();
+        let sql = format!(
+            "UPDATE skills SET category = '{}', name = '{}', order_index = {}, updated_at = '{}' WHERE id = '{}'",
+            sql_escape(category),
+            sql_escape(name),
+            order_index,
+            now_str,
+            id
+        );
+        db.execute(&sql, ())?;
+        Ok(())
     }
 
     pub async fn delete_skill(&self, id: Uuid) -> DbResult<()> {
