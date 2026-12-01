@@ -33,7 +33,26 @@ fn parse_created_at(raw: &str) -> DateTime<Utc> {
     Utc::now()
 }
 
+static FS_ARTICLES_CACHE: std::sync::OnceLock<moka::sync::Cache<&'static str, Vec<Article>>> =
+    std::sync::OnceLock::new();
+
+fn fs_articles_cache() -> &'static moka::sync::Cache<&'static str, Vec<Article>> {
+    FS_ARTICLES_CACHE.get_or_init(|| {
+        moka::sync::Cache::builder()
+            .time_to_live(std::time::Duration::from_secs(120))
+            .max_capacity(4)
+            .build()
+    })
+}
+
+pub fn invalidate_fs_articles_cache() {
+    fs_articles_cache().invalidate_all();
+}
+
 fn load_fs_articles() -> Vec<Article> {
+    if let Some(cached) = fs_articles_cache().get("all") {
+        return cached;
+    }
     let possible_dirs = [
         Path::new("content/articles"),
         Path::new("../content/articles"),
@@ -85,6 +104,7 @@ fn load_fs_articles() -> Vec<Article> {
         });
     }
 
+    fs_articles_cache().insert("all", out.clone());
     out
 }
 
