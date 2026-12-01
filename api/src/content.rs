@@ -403,3 +403,23 @@ pub async fn get_home_config() -> Result<domain::models::HomeConfig, ServerFnErr
         unreachable!()
     }
 }
+
+#[server(GetThemeConfig, "/api")]
+pub async fn get_theme_config() -> Result<domain::models::ThemeConfig, ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        let path = std::path::Path::new("content/theme.ron");
+        if path.exists() {
+            let raw =
+                std::fs::read_to_string(path).map_err(|e| ServerFnError::new(e.to_string()))?;
+            let parsed: domain::models::ThemeConfig =
+                ron::from_str(&raw).map_err(|e| ServerFnError::new(e.to_string()))?;
+            return Ok(parsed);
+        }
+        Ok(domain::models::ThemeConfig::default())
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        unreachable!()
+    }
+}
