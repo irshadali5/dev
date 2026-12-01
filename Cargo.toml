@@ -55,6 +55,10 @@ tantivy = "0.22.1"
 image = "0.25"
 jsonwebtoken = "9.3"
 dotenvy = "0.15"
+webauthn-rs = { version = "0.5", features = ["conditional-ui"] }
+base64 = "0.22"
+url = "2"
+jxl-image-rs-integration = "0.8"
 
 [profile.wasm-release]
 inherits = "release"
