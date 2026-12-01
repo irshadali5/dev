@@ -133,6 +133,12 @@ async fn main() {
         .route("/feed.json", axum::routing::get(server::feed_json_handler))
         .route("/sitemap.xml", axum::routing::get(server::sitemap_handler))
         .route("/robots.txt", axum::routing::get(server::robots_handler))
+        .route("/llms.txt", axum::routing::get(server::llms_txt_handler))
+        .route("/humans.txt", axum::routing::get(server::humans_txt_handler))
+        .route(
+            "/.well-known/security.txt",
+            axum::routing::get(server::security_txt_handler),
+        )
         .route("/manifest.json", axum::routing::get(server::manifest_handler))
         .route("/api/og", axum::routing::get(server::og_image_handler))
         .route("/unsubscribe", axum::routing::get(server::unsubscribe_handler))
@@ -176,6 +182,8 @@ async fn main() {
             "/api/v1/books/:slug/:chapter",
             axum::routing::get(server::api_v1_book_chapter_handler),
         )
+        .route("/api/v1/profile", axum::routing::get(server::api_v1_profile_handler))
+        .route("/api/v1/timeline", axum::routing::get(server::api_v1_timeline_handler))
         .route("/api/v1/skills", axum::routing::get(server::api_v1_skills_handler))
         .route("/api/v1/tags", axum::routing::get(server::api_v1_tags_handler))
         .route("/api/v1/search", axum::routing::get(server::api_v1_search_handler))
