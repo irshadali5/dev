@@ -155,9 +155,9 @@ pub fn ResumePage() -> impl IntoView {
                             <span>"•"</span>
                             <span>{move || format!("🌐 {}", profile().site_url.trim_start_matches("https://").trim_start_matches("http://"))}</span>
                             <span>"•"</span>
-                            <a href=move || profile().github_url target="_blank" rel="noopener" style="color: var(--accent);">"🐙 GitHub"</a>
+                            <a href=move || profile().github_url target="_blank" rel="noopener noreferrer" style="color: var(--accent);">"🐙 GitHub"</a>
                             <span>"•"</span>
-                            <a href=move || profile().linkedin_url target="_blank" rel="noopener" style="color: var(--accent);">"💼 LinkedIn"</a>
+                            <a href=move || profile().linkedin_url target="_blank" rel="noopener noreferrer" style="color: var(--accent);">"💼 LinkedIn"</a>
                         </div>
                     </div>
                     <button
@@ -248,8 +248,8 @@ pub fn ResumePage() -> impl IntoView {
                                                 <div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap;">
                                                     <h4 style="font-size: 1.05rem; font-weight: 700; color: var(--text-primary);">{p.title}</h4>
                                                     <div style="display: flex; gap: 0.75rem; font-size: 0.85rem;">
-                                                        {p.github_url.map(|url| view! { <a href=url target="_blank" style="color: var(--accent); font-weight: 600;">"GitHub"</a> })}
-                                                        {p.live_url.map(|url| view! { <a href=url target="_blank" style="color: var(--accent); font-weight: 600;">"Live Demo"</a> })}
+                                                        {p.github_url.map(|url| view! { <a href=url target="_blank" rel="noopener noreferrer" style="color: var(--accent); font-weight: 600;">"GitHub"</a> })}
+                                                        {p.live_url.map(|url| view! { <a href=url target="_blank" rel="noopener noreferrer" style="color: var(--accent); font-weight: 600;">"Live Demo"</a> })}
                                                     </div>
                                                 </div>
                                                 <p style="color: var(--text-secondary); font-size: 0.95rem; line-height: 1.5; margin-top: 0.25rem;">{p.description}</p>
