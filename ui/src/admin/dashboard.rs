@@ -316,12 +316,33 @@ pub fn AdminAnalytics() -> impl IntoView {
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        {views.into_iter().map(|v| view! {
-                                            <tr class="table-row">
-                                                <td class="table-td">{v.slug}</td>
-                                                <td class="table-td text-right font-mono">{v.view_count}</td>
-                                            </tr>
-                                        }).collect_view()}
+                                        {
+                                            let max_views = views
+                                                .iter()
+                                                .filter(|v| v.slug != "total_views")
+                                                .map(|v| v.view_count)
+                                                .max()
+                                                .unwrap_or(1)
+                                                .max(1);
+                                            views.into_iter().map(move |v| {
+                                                let pct = if v.slug == "total_views" {
+                                                    100.0
+                                                } else {
+                                                    (v.view_count as f64 / max_views as f64 * 100.0).clamp(2.0, 100.0)
+                                                };
+                                                view! {
+                                                    <tr class="table-row">
+                                                        <td class="table-td">
+                                                            <div>{v.slug}</div>
+                                                            <div style="width: 100%; height: 4px; background: var(--bg-tertiary); border-radius: 2px; margin-top: 4px; overflow: hidden;">
+                                                                <div style=format!("width: {:.1}%; height: 100%; background: var(--accent);", pct)></div>
+                                                            </div>
+                                                        </td>
+                                                        <td class="table-td text-right font-mono">{v.view_count}</td>
+                                                    </tr>
+                                                }
+                                            }).collect_view()
+                                        }
                                     </tbody>
                                 </table>
                             </div>
@@ -338,7 +359,61 @@ pub fn AdminSettings() -> impl IntoView {
     let rebuild_action = create_action(|_: &()| async move { rebuild_search_index().await });
     let clear_cache_action = create_action(|_: &()| async move { api::clear_cache().await });
     let export_csv_action = create_action(|_: &()| async move { api::export_subscribers_csv().await });
+    let export_ron_action = create_action(|_: &()| async move { api::export_content_ron().await });
     let export_json_action = create_action(|_: &()| async move { api::export_content_json().await });
+
+    let (site_ron, set_site_ron) = create_signal(String::new());
+    let (about_md, set_about_md) = create_signal(String::new());
+    let site_ron_res = create_resource(|| (), |_| async move { api::get_site_config_ron().await.unwrap_or_default() });
+    let about_md_res = create_resource(|| (), |_| async move { api::get_about_markdown().await.unwrap_or_default() });
+    create_effect(move |_| {
+        if let Some(raw) = site_ron_res.get() {
+            if site_ron.get_untracked().is_empty() && !raw.is_empty() {
+                set_site_ron.set(raw);
+            }
+        }
+    });
+    create_effect(move |_| {
+        if let Some(raw) = about_md_res.get() {
+            if about_md.get_untracked().is_empty() && !raw.is_empty() {
+                set_about_md.set(raw);
+            }
+        }
+    });
+    let save_ron_action = create_action(move |val: &String| {
+        let v = val.clone();
+        async move { api::update_site_config_ron(v).await }
+    });
+    let save_about_action = create_action(move |val: &String| {
+        let v = val.clone();
+        async move { api::update_about_markdown(v).await }
+    });
+    let (home_ron, set_home_ron) = create_signal(String::new());
+    let (uses_ron, set_uses_ron) = create_signal(String::new());
+    let home_ron_res = create_resource(|| (), |_| async move { api::get_home_config_ron().await.unwrap_or_default() });
+    let uses_ron_res = create_resource(|| (), |_| async move { api::get_uses_config_ron().await.unwrap_or_default() });
+    create_effect(move |_| {
+        if let Some(raw) = home_ron_res.get() {
+            if home_ron.get_untracked().is_empty() && !raw.is_empty() {
+                set_home_ron.set(raw);
+            }
+        }
+    });
+    create_effect(move |_| {
+        if let Some(raw) = uses_ron_res.get() {
+            if uses_ron.get_untracked().is_empty() && !raw.is_empty() {
+                set_uses_ron.set(raw);
+            }
+        }
+    });
+    let save_home_action = create_action(move |val: &String| {
+        let v = val.clone();
+        async move { api::update_home_config_ron(v).await }
+    });
+    let save_uses_action = create_action(move |val: &String| {
+        let v = val.clone();
+        async move { api::update_uses_config_ron(v).await }
+    });
     let logout_action = create_action(|_: &()| async move { api::logout().await });
     let pw_action = create_server_action::<api::ChangePassword>();
 
@@ -409,11 +484,19 @@ pub fn AdminSettings() -> impl IntoView {
                     </button>
                     <button
                         type="button"
+                        on:click=move |_| export_ron_action.dispatch(())
+                        disabled=export_ron_action.pending()
+                        class="glass-button btn-primary"
+                    >
+                        {move || if export_ron_action.pending().get() { "Building RON..." } else { "Export Full Snapshot (RON)" }}
+                    </button>
+                    <button
+                        type="button"
                         on:click=move |_| export_json_action.dispatch(())
                         disabled=export_json_action.pending()
                         class="btn btn-secondary"
                     >
-                        {move || if export_json_action.pending().get() { "Building Snapshot..." } else { "Export Full Snapshot (JSON)" }}
+                        {move || if export_json_action.pending().get() { "Building JSON..." } else { "Export Full Snapshot (JSON)" }}
                     </button>
                 </div>
                 {move || export_csv_action.value().get().map(|res| match res {
@@ -422,11 +505,113 @@ pub fn AdminSettings() -> impl IntoView {
                     }.into_view(),
                     Err(e) => view! { <p class="text-red-400 text-sm">{e.to_string()}</p> }.into_view(),
                 })}
+                {move || export_ron_action.value().get().map(|res| match res {
+                    Ok(ron_out) => view! {
+                        <textarea readonly=true class="form-input font-mono" rows="10" style="font-size: 0.8rem; margin-top: 0.75rem;">{ron_out}</textarea>
+                    }.into_view(),
+                    Err(e) => view! { <p class="text-red-400 text-sm">{e.to_string()}</p> }.into_view(),
+                })}
                 {move || export_json_action.value().get().map(|res| match res {
                     Ok(json) => view! {
                         <textarea readonly=true class="form-input font-mono" rows="10" style="font-size: 0.8rem; margin-top: 0.75rem;">{json}</textarea>
                     }.into_view(),
                     Err(e) => view! { <p class="text-red-400 text-sm">{e.to_string()}</p> }.into_view(),
+                })}
+            </div>
+
+            <div class="admin-card glass-panel" style="margin-bottom: 1.5rem;">
+                <h2 class="admin-card-title">"Site Configuration (content/site_config.ron)"</h2>
+                <p class="text-slate-400 mb-6">"Edit your site title, bio, URLs, and handles directly in validated RON format."</p>
+                <textarea
+                    class="form-input font-mono"
+                    rows="12"
+                    style="font-size: 0.85rem; margin-bottom: 0.75rem;"
+                    prop:value=site_ron
+                    on:input=move |ev| set_site_ron.set(event_target_value(&ev))
+                ></textarea>
+                <button
+                    type="button"
+                    class="glass-button btn-primary"
+                    disabled=save_ron_action.pending()
+                    on:click=move |_| save_ron_action.dispatch(site_ron.get())
+                >
+                    {move || if save_ron_action.pending().get() { "Validating & Saving..." } else { "Save site_config.ron" }}
+                </button>
+                {move || save_ron_action.value().get().map(|res| match res {
+                    Ok(_) => view! { <p class="text-green-400 text-sm mt-4">"site_config.ron validated and saved."</p> }.into_view(),
+                    Err(e) => view! { <p class="text-red-400 text-sm mt-4">{e.to_string()}</p> }.into_view(),
+                })}
+            </div>
+
+            <div class="admin-card glass-panel" style="margin-bottom: 1.5rem;">
+                <h2 class="admin-card-title">"About Page Content (content/about.md)"</h2>
+                <p class="text-slate-400 mb-6">"Update your About page biography in Markdown."</p>
+                <textarea
+                    class="form-input font-mono"
+                    rows="8"
+                    style="font-size: 0.85rem; margin-bottom: 0.75rem;"
+                    prop:value=about_md
+                    on:input=move |ev| set_about_md.set(event_target_value(&ev))
+                ></textarea>
+                <button
+                    type="button"
+                    class="glass-button btn-primary"
+                    disabled=save_about_action.pending()
+                    on:click=move |_| save_about_action.dispatch(about_md.get())
+                >
+                    {move || if save_about_action.pending().get() { "Saving..." } else { "Save about.md" }}
+                </button>
+                {move || save_about_action.value().get().map(|res| match res {
+                    Ok(_) => view! { <p class="text-green-400 text-sm mt-4">"about.md saved."</p> }.into_view(),
+                    Err(e) => view! { <p class="text-red-400 text-sm mt-4">{e.to_string()}</p> }.into_view(),
+                })}
+            </div>
+
+            <div class="admin-card glass-panel" style="margin-bottom: 1.5rem;">
+                <h2 class="admin-card-title">"Homepage Layout (content/home.ron)"</h2>
+                <p class="text-slate-400 mb-6">"Edit hero pills, architecture pillars, and terminal skills in validated RON."</p>
+                <textarea
+                    class="form-input font-mono"
+                    rows="10"
+                    style="font-size: 0.85rem; margin-bottom: 0.75rem;"
+                    prop:value=home_ron
+                    on:input=move |ev| set_home_ron.set(event_target_value(&ev))
+                ></textarea>
+                <button
+                    type="button"
+                    class="glass-button btn-primary"
+                    disabled=save_home_action.pending()
+                    on:click=move |_| save_home_action.dispatch(home_ron.get())
+                >
+                    {move || if save_home_action.pending().get() { "Validating & Saving..." } else { "Save home.ron" }}
+                </button>
+                {move || save_home_action.value().get().map(|res| match res {
+                    Ok(_) => view! { <p class="text-green-400 text-sm mt-4">"home.ron validated and saved."</p> }.into_view(),
+                    Err(e) => view! { <p class="text-red-400 text-sm mt-4">{e.to_string()}</p> }.into_view(),
+                })}
+            </div>
+
+            <div class="admin-card glass-panel" style="margin-bottom: 1.5rem;">
+                <h2 class="admin-card-title">"Uses / Setup Page (content/uses.ron)"</h2>
+                <p class="text-slate-400 mb-6">"Edit hardware, software, and tooling categories in validated RON."</p>
+                <textarea
+                    class="form-input font-mono"
+                    rows="10"
+                    style="font-size: 0.85rem; margin-bottom: 0.75rem;"
+                    prop:value=uses_ron
+                    on:input=move |ev| set_uses_ron.set(event_target_value(&ev))
+                ></textarea>
+                <button
+                    type="button"
+                    class="glass-button btn-primary"
+                    disabled=save_uses_action.pending()
+                    on:click=move |_| save_uses_action.dispatch(uses_ron.get())
+                >
+                    {move || if save_uses_action.pending().get() { "Validating & Saving..." } else { "Save uses.ron" }}
+                </button>
+                {move || save_uses_action.value().get().map(|res| match res {
+                    Ok(_) => view! { <p class="text-green-400 text-sm mt-4">"uses.ron validated and saved."</p> }.into_view(),
+                    Err(e) => view! { <p class="text-red-400 text-sm mt-4">{e.to_string()}</p> }.into_view(),
                 })}
             </div>
 
