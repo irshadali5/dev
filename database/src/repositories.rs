@@ -1,8 +1,8 @@
 use crate::{sql_escape, DatabaseConnection};
 use chrono::{DateTime, Utc};
 use domain::models::{
-    Article, ArticleComment, AuditLogEntry, Book, ContactMessage, NewsletterSubscriber, Project, Skill,
-    TimelineItem, User,
+    Article, ArticleComment, AuditLogEntry, Book, ContactMessage, NewsletterSubscriber,
+    PasskeyRecord, Project, Skill, TimelineItem, User,
 };
 use std::error::Error;
 use uuid::Uuid;
@@ -1505,14 +1505,14 @@ impl PasskeyRepository {
         Self { conn }
     }
 
-    fn parse_passkey_row(row: &stoolap::Row) -> DbResult<PasskeyRecord> {
+    fn parse_passkey_row(row: &stoolap::ResultRow) -> DbResult<PasskeyRecord> {
         let id_str: String = row.get(0)?;
         let user_id_str: String = row.get(1)?;
         let credential_id: String = row.get(2)?;
         let passkey_json: String = row.get(3)?;
         let label: String = row.get(4)?;
         let created_str: String = row.get(5)?;
-        let last_used_opt: Option<String> = row.get(6).ok();
+        let last_used_opt: Option<String> = row.get::<String>(6).ok();
         let last_used_at = last_used_opt
             .filter(|s| !s.trim().is_empty())
             .map(|s| parse_dt(&s));
