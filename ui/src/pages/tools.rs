@@ -5,6 +5,17 @@ use leptos_meta::*;
 pub fn ToolsPage() -> impl IntoView {
     let (concurrency, set_concurrency) = create_signal(64i32);
     let (avg_latency_ms, set_avg_latency_ms) = create_signal(5.0f64);
+    let (sla_pct, set_sla_pct) = create_signal(99.95f64);
+
+    let format_duration = |secs: f64| -> String {
+        if secs < 60.0 {
+            format!("{:.2} s", secs)
+        } else if secs < 3600.0 {
+            format!("{:.1} min", secs / 60.0)
+        } else {
+            format!("{:.2} hrs", secs / 3600.0)
+        }
+    };
 
     let latencies = vec![
         ("L1 Cache Reference", 0.5, "0.5 ns", "0.5 seconds", "Fastest CPU register/cache access"),
@@ -153,6 +164,58 @@ pub fn ToolsPage() -> impl IntoView {
                         <span style="display: block; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-tertiary);">"Estimated Saturation"</span>
                         <span style="font-size: 1.1rem; font-weight: 600; color: var(--text-main);">
                             {move || if avg_latency_ms.get() < 2.0 { "⚡ In-Memory / CPU Bound" } else if avg_latency_ms.get() < 20.0 { "💾 Disk / Fast Database I/O" } else { "🌐 Network / Microservice Bound" }}
+                        </span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="glass-panel" style="padding: 2rem; margin-top: 2.5rem; border-radius: var(--radius-lg);">
+                <div class="section-header" style="text-align: left; margin-bottom: 1.5rem;">
+                    <span class="section-label">"Reliability Engineering"</span>
+                    <h2 style="font-size: 1.25rem; font-weight: 700; color: var(--text-main); margin-bottom: 0.25rem;">
+                        "🛡️ Availability & SLA Error Budget Calculator"
+                    </h2>
+                    <p style="font-size: 0.9rem; color: var(--text-secondary); margin: 0;">
+                        "Calculate maximum allowable downtime across daily, monthly, and yearly error budgets for a target availability SLO."
+                    </p>
+                </div>
+
+                <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 1.5rem;">
+                    {[99.0, 99.9, 99.95, 99.99, 99.999].into_iter().map(|preset| view! {
+                        <button
+                            type="button"
+                            class="btn btn-secondary"
+                            style="font-family: var(--font-mono); font-size: 0.85rem;"
+                            on:click=move |_| set_sla_pct.set(preset)
+                        >
+                            {format!("{}%", preset)}
+                        </button>
+                    }).collect_view()}
+                </div>
+
+                <div style="background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: var(--radius-md); padding: 1.5rem; display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; text-align: center;">
+                    <div>
+                        <span style="display: block; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-tertiary);">"Target SLO"</span>
+                        <span style="font-size: 1.5rem; font-weight: 800; color: #10b981; font-family: var(--font-mono);">
+                            {move || format!("{:.3}%", sla_pct.get())}
+                        </span>
+                    </div>
+                    <div>
+                        <span style="display: block; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-tertiary);">"Daily Budget"</span>
+                        <span style="font-size: 1.35rem; font-weight: 700; color: var(--text-main); font-family: var(--font-mono);">
+                            {move || format_duration(86_400.0 * (1.0 - sla_pct.get() / 100.0))}
+                        </span>
+                    </div>
+                    <div>
+                        <span style="display: block; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-tertiary);">"Monthly Budget (30d)"</span>
+                        <span style="font-size: 1.35rem; font-weight: 700; color: var(--text-main); font-family: var(--font-mono);">
+                            {move || format_duration(2_592_000.0 * (1.0 - sla_pct.get() / 100.0))}
+                        </span>
+                    </div>
+                    <div>
+                        <span style="display: block; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-tertiary);">"Yearly Budget (365d)"</span>
+                        <span style="font-size: 1.35rem; font-weight: 700; color: var(--text-main); font-family: var(--font-mono);">
+                            {move || format_duration(31_536_000.0 * (1.0 - sla_pct.get() / 100.0))}
                         </span>
                     </div>
                 </div>
