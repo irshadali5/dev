@@ -318,6 +318,7 @@ pub fn App() -> impl IntoView {
                         <Route path="books" view=AdminBooks/>
                         <Route path="media" view=AdminMedia/>
                         <Route path="theme" view=AdminThemeStudio/>
+                        <Route path="users" view=AdminUsers/>
                         <Route path="settings" view=AdminSettings/>
                     </Route>
                     <Route path="/*any" view=NotFound/>
