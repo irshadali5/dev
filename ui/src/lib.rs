@@ -2,6 +2,7 @@ pub mod admin;
 pub mod components;
 pub mod pages;
 pub mod utils;
+pub mod webauthn;
 
 use leptos::*;
 use leptos_meta::*;
