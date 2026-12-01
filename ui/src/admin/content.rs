@@ -591,7 +591,11 @@ pub fn AdminBooks() -> impl IntoView {
 
 #[component]
 pub fn AdminMessages() -> impl IntoView {
-    let messages_res = create_resource(|| (), |_| async move { api::get_contact_messages().await.unwrap_or_default() });
+    let (messages_version, set_messages_version) = create_signal(0u32);
+    let messages_res = create_resource(
+        move || messages_version.get(),
+        |_| async move { api::get_contact_messages().await.unwrap_or_default() },
+    );
     let sub_count_res = create_resource(|| (), |_| async move { api::get_newsletter_subscriber_count().await.unwrap_or(0) });
     let campaign_action = create_server_action::<api::SendNewsletterCampaign>();
     let (comments_version, set_comments_version) = create_signal(0u32);
@@ -640,13 +644,18 @@ pub fn AdminMessages() -> impl IntoView {
                             <th class="table-th">"Name"</th>
                             <th class="table-th">"Email"</th>
                             <th class="table-th">"Message"</th>
+                            <th class="table-th">"Status"</th>
+                            <th class="table-th">"Actions"</th>
                         </tr>
-                        <Suspense fallback=move || view! { <tr><td colspan="4">"Loading messages..."</td></tr> }>
+                        <Suspense fallback=move || view! { <tr><td colspan="6">"Loading messages..."</td></tr> }>
                             {move || messages_res.get().map(|items| {
                                 if items.is_empty() {
-                                    view! { <tr><td colspan="4" class="text-muted" style="padding: 1.5rem; text-align: center;">"No messages received yet."</td></tr> }.into_view()
+                                    view! { <tr><td colspan="6" class="text-muted" style="padding: 1.5rem; text-align: center;">"No messages received yet."</td></tr> }.into_view()
                                 } else {
                                     items.into_iter().map(|msg| {
+                                        let id_read = msg.id.to_string();
+                                        let id_del = msg.id.to_string();
+                                        let is_read = msg.is_read;
                                         view! {
                                             <tr class="table-row">
                                                 <td class="table-td text-muted font-mono" style="white-space: nowrap; font-size: 0.85rem;">
@@ -656,7 +665,44 @@ pub fn AdminMessages() -> impl IntoView {
                                                 <td class="table-td">
                                                     <a href=format!("mailto:{}", msg.email) class="text-link">{msg.email}</a>
                                                 </td>
-                                                <td class="table-td" style="max-width: 350px; line-height: 1.5;">{msg.message}</td>
+                                                <td class="table-td" style="max-width: 320px; line-height: 1.5;">{msg.message}</td>
+                                                <td class="table-td">
+                                                    {if is_read {
+                                                        view! { <span class="status-badge success">"Read"</span> }.into_view()
+                                                    } else {
+                                                        view! { <span class="status-badge warning">"Unread"</span> }.into_view()
+                                                    }}
+                                                </td>
+                                                <td class="table-td" style="white-space: nowrap;">
+                                                    <div style="display: flex; gap: 0.5rem;">
+                                                        {(!is_read).then(|| view! {
+                                                            <button
+                                                                type="button"
+                                                                class="glass-button btn-sm"
+                                                                on:click=move |_| {
+                                                                    let mid = id_read.clone();
+                                                                    spawn_local(async move {
+                                                                        if api::mark_contact_message_read(mid).await.is_ok() {
+                                                                            set_messages_version.update(|v| *v += 1);
+                                                                        }
+                                                                    });
+                                                                }
+                                                            >"Mark Read"</button>
+                                                        })}
+                                                        <button
+                                                            type="button"
+                                                            class="glass-button btn-sm"
+                                                            on:click=move |_| {
+                                                                let mid = id_del.clone();
+                                                                spawn_local(async move {
+                                                                    if api::delete_contact_message(mid).await.is_ok() {
+                                                                        set_messages_version.update(|v| *v += 1);
+                                                                    }
+                                                                });
+                                                            }
+                                                        >"Delete"</button>
+                                                    </div>
+                                                </td>
                                             </tr>
                                         }
                                     }).collect_view()
