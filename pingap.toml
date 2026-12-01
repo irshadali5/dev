@@ -57,7 +57,7 @@ plugins = ["redirect_to_main"]
 # 2. High-performance static asset routing with immutable caching
 [locations.static_assets]
 host = "irshadali.org, www.irshadali.org"
-path = "~^/(pkg/|api/og|favicon\\.ico|robots\\.txt|manifest\\.json)"
+path = "~^/(pkg/|media/|api/og|favicon\\.ico|robots\\.txt|manifest\\.json|llms\\.txt|humans\\.txt|\\.well-known/security\\.txt)"
 upstream = "leptos_backend"
 plugins = ["compression", "static_cache"]
 enable_reverse_proxy_headers = true
