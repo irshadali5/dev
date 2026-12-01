@@ -119,6 +119,58 @@ impl UserRepository {
         db.execute(&sql, ())?;
         Ok(())
     }
+
+    pub async fn get_all_users(&self) -> DbResult<Vec<User>> {
+        let db = self.conn.inner();
+        let rows = db.query(
+            "SELECT id, email, password_hash, role, created_at, updated_at FROM users ORDER BY created_at DESC",
+            (),
+        )?;
+        let mut users = Vec::new();
+        for row_res in rows {
+            let row = row_res?;
+            users.push(Self::parse_user_row(&row, None)?);
+        }
+        Ok(users)
+    }
+
+    pub async fn update_user(
+        &self,
+        id: Uuid,
+        email: &str,
+        role: &str,
+        new_password_hash: Option<&str>,
+    ) -> DbResult<()> {
+        let db = self.conn.inner();
+        let now_str = Utc::now().to_rfc3339();
+        let sql = if let Some(hash) = new_password_hash {
+            format!(
+                "UPDATE users SET email = '{}', role = '{}', password_hash = '{}', updated_at = '{}' WHERE id = '{}'",
+                sql_escape(email.trim()),
+                sql_escape(role.trim()),
+                sql_escape(hash),
+                now_str,
+                id
+            )
+        } else {
+            format!(
+                "UPDATE users SET email = '{}', role = '{}', updated_at = '{}' WHERE id = '{}'",
+                sql_escape(email.trim()),
+                sql_escape(role.trim()),
+                now_str,
+                id
+            )
+        };
+        db.execute(&sql, ())?;
+        Ok(())
+    }
+
+    pub async fn delete_user(&self, id: Uuid) -> DbResult<()> {
+        let db = self.conn.inner();
+        let sql = format!("DELETE FROM users WHERE id = '{}'", id);
+        db.execute(&sql, ())?;
+        Ok(())
+    }
 }
 
 pub struct ArticleRepository {
@@ -1026,6 +1078,55 @@ impl NewsletterRepository {
 
         Ok(subs)
     }
+
+    pub async fn get_all_subscribers(&self) -> DbResult<Vec<NewsletterSubscriber>> {
+        let db = self.conn.inner();
+        let rows = db.query(
+            "SELECT id, email, is_active, subscribed_at FROM newsletter_subscribers ORDER BY subscribed_at DESC",
+            (),
+        )?;
+        let mut subs = Vec::new();
+        for row_res in rows {
+            let row = row_res?;
+            let id_str: String = row.get(0)?;
+            let email: String = row.get(1)?;
+            let is_active: i64 = row.get(2)?;
+            let subscribed_at_str: String = row.get(3)?;
+            subs.push(NewsletterSubscriber {
+                id: parse_uuid(&id_str),
+                email,
+                is_active: is_active != 0,
+                subscribed_at: parse_dt(&subscribed_at_str),
+            });
+        }
+        Ok(subs)
+    }
+
+    pub async fn update_subscriber(
+        &self,
+        id: Uuid,
+        email: &str,
+        is_active: bool,
+    ) -> DbResult<()> {
+        let db = self.conn.inner();
+        let clean_email = email.trim().to_lowercase();
+        let active_int = if is_active { 1 } else { 0 };
+        let sql = format!(
+            "UPDATE newsletter_subscribers SET email = '{}', is_active = {} WHERE id = '{}'",
+            sql_escape(&clean_email),
+            active_int,
+            id
+        );
+        db.execute(&sql, ())?;
+        Ok(())
+    }
+
+    pub async fn delete_subscriber_by_id(&self, id: Uuid) -> DbResult<()> {
+        let db = self.conn.inner();
+        let sql = format!("DELETE FROM newsletter_subscribers WHERE id = '{}'", id);
+        db.execute(&sql, ())?;
+        Ok(())
+    }
 }
 
 pub struct AnalyticsRepository {
@@ -1210,6 +1311,26 @@ impl CommentRepository {
         Ok(())
     }
 
+    pub async fn update_comment(
+        &self,
+        id: &str,
+        author_name: &str,
+        body: &str,
+        approved: bool,
+    ) -> DbResult<()> {
+        let db = self.conn.inner();
+        let approved_int = if approved { 1 } else { 0 };
+        let sql = format!(
+            "UPDATE article_comments SET author_name = '{}', body = '{}', approved = {} WHERE id = '{}'",
+            sql_escape(author_name.trim()),
+            sql_escape(body.trim()),
+            approved_int,
+            sql_escape(id)
+        );
+        db.execute(&sql, ())?;
+        Ok(())
+    }
+
     pub async fn delete_comment(&self, id: &str) -> DbResult<()> {
         let db = self.conn.inner();
         let sql = format!(
@@ -1283,6 +1404,19 @@ impl AuditRepository {
             });
         }
         Ok(entries)
+    }
+
+    pub async fn delete_log(&self, id: &str) -> DbResult<()> {
+        let db = self.conn.inner();
+        let sql = format!("DELETE FROM audit_logs WHERE id = '{}'", sql_escape(id));
+        db.execute(&sql, ())?;
+        Ok(())
+    }
+
+    pub async fn clear_logs(&self) -> DbResult<()> {
+        let db = self.conn.inner();
+        db.execute("DELETE FROM audit_logs", ())?;
+        Ok(())
     }
 }
 
