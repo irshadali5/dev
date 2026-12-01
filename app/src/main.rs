@@ -172,6 +172,10 @@ async fn main() {
             "/api/v1/books/:slug",
             axum::routing::get(server::api_v1_book_detail_handler),
         )
+        .route(
+            "/api/v1/books/:slug/:chapter",
+            axum::routing::get(server::api_v1_book_chapter_handler),
+        )
         .route("/api/v1/skills", axum::routing::get(server::api_v1_skills_handler))
         .route("/api/v1/tags", axum::routing::get(server::api_v1_tags_handler))
         .route("/api/v1/search", axum::routing::get(server::api_v1_search_handler))
