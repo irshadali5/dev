@@ -188,7 +188,17 @@ impl MarkdownService {
         options.insert(Options::ENABLE_TASKLISTS);
         options.insert(Options::ENABLE_HEADING_ATTRIBUTES);
 
-        let parser = Parser::new_ext(md_content, options);
+        let mut parser_events: Vec<Event<'_>> = Vec::new();
+        for event in Parser::new_ext(md_content, options) {
+            match (parser_events.last_mut(), event) {
+                (Some(Event::Text(prev)), Event::Text(next)) => {
+                    let mut combined = prev.to_string();
+                    combined.push_str(&next);
+                    *prev = CowStr::Boxed(combined.into_boxed_str());
+                }
+                (_, ev) => parser_events.push(ev),
+            }
+        }
 
         let mut custom_events = Vec::new();
         let mut toc = Vec::new();
@@ -201,7 +211,7 @@ impl MarkdownService {
         let mut heading_level: u8 = 1;
         let mut heading_text = String::new();
 
-        for event in parser {
+        for event in parser_events {
             match event {
                 Event::Start(Tag::CodeBlock(ref kind)) => {
                     in_code_block = true;
@@ -318,6 +328,9 @@ impl MarkdownService {
                 }
                 Event::Code(ref code) if in_heading => {
                     heading_text.push_str(code);
+                }
+                Event::InlineHtml(ref raw) | Event::Html(ref raw) if in_heading => {
+                    heading_text.push_str(raw);
                 }
                 _ => {
                     if !in_code_block && !in_heading {
