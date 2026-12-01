@@ -3,6 +3,28 @@ use domain::models::{Article, Book, Project, Skill, TimelineItem};
 #[cfg(feature = "ssr")]
 use crate::auth::enforce_rate_limit;
 
+#[cfg(feature = "ssr")]
+fn validate_path_segment<'a>(segment: &'a str, label: &str) -> Result<&'a str, ServerFnError> {
+    use std::path::{Component, Path};
+
+    let trimmed = segment.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+        || trimmed == "."
+        || trimmed == ".."
+    {
+        return Err(ServerFnError::new(format!("Invalid {}", label)));
+    }
+
+    let mut components = Path::new(trimmed).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(_)), None) => Ok(trimmed),
+        _ => Err(ServerFnError::new(format!("Invalid {}", label))),
+    }
+}
+
 #[server(GetProjects, "/api")]
 pub async fn get_projects() -> Result<Vec<Project>, ServerFnError> {
     #[cfg(feature = "ssr")]
@@ -11,11 +33,11 @@ pub async fn get_projects() -> Result<Vec<Project>, ServerFnError> {
 
         let conn = expect_context::<database::DatabaseConnection>();
         let service = PortfolioService::new(conn);
-        
-        let projects = service.get_all_projects().await.map_err(|e| {
-            let err: ServerFnError = ServerFnError::new(e.to_string());
-            err
-        })?;
+
+        let projects = service
+            .get_all_projects()
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
         Ok(projects)
     }
     #[cfg(not(feature = "ssr"))]
@@ -32,11 +54,13 @@ pub async fn get_project(slug: String) -> Result<Project, ServerFnError> {
 
         let conn = expect_context::<database::DatabaseConnection>();
         let service = PortfolioService::new(conn);
-        
-        let project = service.get_project_by_slug(&slug).await
+
+        let project = service
+            .get_project_by_slug(&slug)
+            .await
             .map_err(|e| ServerFnError::new(e.to_string()))?
             .ok_or_else(|| ServerFnError::new("Project not found".to_string()))?;
-            
+
         Ok(project)
     }
     #[cfg(not(feature = "ssr"))]
@@ -52,7 +76,7 @@ pub async fn get_books() -> Result<Vec<Book>, ServerFnError> {
         let conn = expect_context::<database::DatabaseConnection>();
         let service = books::service::BookService::new(conn);
         let mut books = service.get_reading_list().await.unwrap_or_default();
-        
+
         // Merge filesystem books in content/books/
         if let Ok(fs_books) = service.list_books(std::path::Path::new("content/books")) {
             for b in fs_books {
@@ -69,7 +93,7 @@ pub async fn get_books() -> Result<Vec<Book>, ServerFnError> {
                 }
             }
         }
-        
+
         Ok(books)
     }
     #[cfg(not(feature = "ssr"))]
@@ -82,12 +106,17 @@ pub async fn get_books() -> Result<Vec<Book>, ServerFnError> {
 pub async fn get_book_manifest(slug: String) -> Result<domain::models::BookMeta, ServerFnError> {
     #[cfg(feature = "ssr")]
     {
-        let file_path = std::path::PathBuf::from(format!("content/books/{}/book.ron", slug));
-        if !file_path.exists() {
+        let safe_slug = validate_path_segment(&slug, "book slug")?;
+        let file_path = std::path::Path::new("content/books")
+            .join(safe_slug)
+            .join("book.ron");
+        if !file_path.is_file() {
             return Err(ServerFnError::new("Book manifest not found"));
         }
-        let ron_content = std::fs::read_to_string(file_path).map_err(|e| ServerFnError::new(e.to_string()))?;
-        let metadata: domain::models::BookMeta = ron::de::from_str(&ron_content).map_err(|e| ServerFnError::new(e.to_string()))?;
+        let ron_content =
+            std::fs::read_to_string(file_path).map_err(|e| ServerFnError::new(e.to_string()))?;
+        let metadata: domain::models::BookMeta =
+            ron::de::from_str(&ron_content).map_err(|e| ServerFnError::new(e.to_string()))?;
         Ok(metadata)
     }
     #[cfg(not(feature = "ssr"))]
@@ -97,19 +126,31 @@ pub async fn get_book_manifest(slug: String) -> Result<domain::models::BookMeta,
 }
 
 #[server(GetBookChapter, "/api")]
-pub async fn get_book_chapter(book_slug: String, chapter_file: String) -> Result<String, ServerFnError> {
+pub async fn get_book_chapter(
+    book_slug: String,
+    chapter_file: String,
+) -> Result<String, ServerFnError> {
     #[cfg(feature = "ssr")]
     {
-        let file_path = std::path::PathBuf::from(format!("content/books/{}/{}", book_slug, chapter_file));
-        if !file_path.exists() {
+        let safe_slug = validate_path_segment(&book_slug, "book slug")?;
+        let safe_chapter = validate_path_segment(&chapter_file, "chapter filename")?;
+        if !safe_chapter.ends_with(".md") {
+            return Err(ServerFnError::new("Invalid chapter filename"));
+        }
+
+        let file_path = std::path::Path::new("content/books")
+            .join(safe_slug)
+            .join(safe_chapter);
+        if !file_path.is_file() {
             return Err(ServerFnError::new("Chapter not found"));
         }
-        let md_content = std::fs::read_to_string(file_path).map_err(|e| ServerFnError::new(e.to_string()))?;
-        
+        let md_content =
+            std::fs::read_to_string(file_path).map_err(|e| ServerFnError::new(e.to_string()))?;
+
         // Strip frontmatter
-        let content = if md_content.starts_with("---") {
-            if let Some(end_idx) = md_content[3..].find("---") {
-                &md_content[3 + end_idx + 3..]
+        let content = if let Some(stripped) = md_content.strip_prefix("---") {
+            if let Some(end_idx) = stripped.find("---") {
+                &stripped[end_idx + 3..]
             } else {
                 &md_content
             }
@@ -134,10 +175,10 @@ pub async fn get_articles() -> Result<Vec<Article>, ServerFnError> {
 
         let conn = expect_context::<database::DatabaseConnection>();
         let service = ArticleService::new(conn);
-        let articles = service.get_all_articles().await.map_err(|e| {
-            let err: ServerFnError = ServerFnError::new(e.to_string());
-            err
-        })?;
+        let articles = service
+            .get_all_articles()
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
         Ok(articles)
     }
     #[cfg(not(feature = "ssr"))]
@@ -154,14 +195,14 @@ pub async fn get_article(slug: String) -> Result<(Article, i64), ServerFnError> 
 
         let conn = expect_context::<database::DatabaseConnection>();
         let service = ArticleService::new(conn.clone());
-        let article = service.get_article(&slug).await.map_err(|e| {
-            let err: ServerFnError = ServerFnError::new(e.to_string());
-            err
-        })?;
-        
+        let article = service
+            .get_article(&slug)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+
         let analytics = analytics::AnalyticsService::new(conn);
         let views = analytics.get_view_count(&slug).await.unwrap_or(0);
-        
+
         Ok((article, views))
     }
     #[cfg(not(feature = "ssr"))]
@@ -170,7 +211,6 @@ pub async fn get_article(slug: String) -> Result<(Article, i64), ServerFnError> 
     }
 }
 
-
 #[server(GetArticleLikes, "/api")]
 pub async fn get_article_likes(slug: String) -> Result<u64, ServerFnError> {
     #[cfg(feature = "ssr")]
@@ -178,7 +218,8 @@ pub async fn get_article_likes(slug: String) -> Result<u64, ServerFnError> {
         use database::repositories::ArticleRepository;
         let conn = expect_context::<database::DatabaseConnection>();
         let repo = ArticleRepository::new(conn);
-        repo.get_likes(&slug).await
+        repo.get_likes(&slug)
+            .await
             .map_err(|e| ServerFnError::new(e.to_string()))
     }
     #[cfg(not(feature = "ssr"))]
@@ -193,12 +234,15 @@ pub async fn like_article(slug: String) -> Result<u64, ServerFnError> {
     #[cfg(feature = "ssr")]
     {
         if !enforce_rate_limit("like", 30, 60) {
-            return Err(ServerFnError::new("Rate limit exceeded. Please slow down.".to_string()));
+            return Err(ServerFnError::new(
+                "Rate limit exceeded. Please slow down.".to_string(),
+            ));
         }
         use database::repositories::ArticleRepository;
         let conn = expect_context::<database::DatabaseConnection>();
         let repo = ArticleRepository::new(conn);
-        repo.increment_likes(&slug).await
+        repo.increment_likes(&slug)
+            .await
             .map_err(|e| ServerFnError::new(e.to_string()))
     }
     #[cfg(not(feature = "ssr"))]
@@ -208,7 +252,6 @@ pub async fn like_article(slug: String) -> Result<u64, ServerFnError> {
     }
 }
 
-
 #[server(GetTimeline, "/api")]
 pub async fn get_timeline() -> Result<Vec<TimelineItem>, ServerFnError> {
     #[cfg(feature = "ssr")]
@@ -216,7 +259,10 @@ pub async fn get_timeline() -> Result<Vec<TimelineItem>, ServerFnError> {
         use database::repositories::PortfolioRepository;
         let conn = expect_context::<database::DatabaseConnection>();
         let repo = PortfolioRepository::new(conn);
-        let items = repo.get_timeline_items().await.map_err(|e| ServerFnError::new(e.to_string()))?;
+        let items = repo
+            .get_timeline_items()
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
         Ok(items)
     }
     #[cfg(not(feature = "ssr"))]
@@ -225,7 +271,6 @@ pub async fn get_timeline() -> Result<Vec<TimelineItem>, ServerFnError> {
     }
 }
 
-
 #[server(GetSkills, "/api")]
 pub async fn get_skills() -> Result<Vec<Skill>, ServerFnError> {
     #[cfg(feature = "ssr")]
@@ -233,7 +278,10 @@ pub async fn get_skills() -> Result<Vec<Skill>, ServerFnError> {
         use database::repositories::PortfolioRepository;
         let conn = expect_context::<database::DatabaseConnection>();
         let repo = PortfolioRepository::new(conn);
-        let skills = repo.get_skills().await.map_err(|e| ServerFnError::new(e.to_string()))?;
+        let skills = repo
+            .get_skills()
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
         Ok(skills)
     }
     #[cfg(not(feature = "ssr"))]
@@ -241,7 +289,6 @@ pub async fn get_skills() -> Result<Vec<Skill>, ServerFnError> {
         unreachable!()
     }
 }
-
 
 #[server(GetSiteProfile, "/api")]
 pub async fn get_site_profile() -> Result<domain::models::SiteProfile, ServerFnError> {
@@ -276,10 +323,14 @@ pub async fn get_about_html() -> Result<String, ServerFnError> {
     {
         let path = std::path::Path::new("content/about.md");
         if path.exists() {
-            let md = std::fs::read_to_string(path).map_err(|e| ServerFnError::new(e.to_string()))?;
+            let md =
+                std::fs::read_to_string(path).map_err(|e| ServerFnError::new(e.to_string()))?;
             Ok(markdown::MarkdownService::parse_to_html(&md))
         } else {
-            Ok("<p>About content not configured yet. Add <code>content/about.md</code>.</p>".to_string())
+            Ok(
+                "<p>About content not configured yet. Add <code>content/about.md</code>.</p>"
+                    .to_string(),
+            )
         }
     }
     #[cfg(not(feature = "ssr"))]
@@ -299,7 +350,8 @@ pub async fn get_resume_summary() -> Result<String, ServerFnError> {
         }
         let path = std::path::Path::new("content/resume.ron");
         if path.exists() {
-            let raw = std::fs::read_to_string(path).map_err(|e| ServerFnError::new(e.to_string()))?;
+            let raw =
+                std::fs::read_to_string(path).map_err(|e| ServerFnError::new(e.to_string()))?;
             if let Ok(parsed) = ron::from_str::<ResumeSummaryOnly>(&raw) {
                 return Ok(parsed.summary);
             }
@@ -318,7 +370,8 @@ pub async fn get_uses_config() -> Result<domain::models::UsesConfig, ServerFnErr
     {
         let path = std::path::Path::new("content/uses.ron");
         if path.exists() {
-            let raw = std::fs::read_to_string(path).map_err(|e| ServerFnError::new(e.to_string()))?;
+            let raw =
+                std::fs::read_to_string(path).map_err(|e| ServerFnError::new(e.to_string()))?;
             let parsed: domain::models::UsesConfig =
                 ron::from_str(&raw).map_err(|e| ServerFnError::new(e.to_string()))?;
             return Ok(parsed);
@@ -337,7 +390,8 @@ pub async fn get_home_config() -> Result<domain::models::HomeConfig, ServerFnErr
     {
         let path = std::path::Path::new("content/home.ron");
         if path.exists() {
-            let raw = std::fs::read_to_string(path).map_err(|e| ServerFnError::new(e.to_string()))?;
+            let raw =
+                std::fs::read_to_string(path).map_err(|e| ServerFnError::new(e.to_string()))?;
             let parsed: domain::models::HomeConfig =
                 ron::from_str(&raw).map_err(|e| ServerFnError::new(e.to_string()))?;
             return Ok(parsed);
