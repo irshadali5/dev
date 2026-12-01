@@ -19,8 +19,16 @@ pub fn App() -> impl IntoView {
     provide_meta_context();
     
     let (theme, set_theme) = create_signal("dark".to_string());
-    
-    // Theme initialization & sync on client
+    let (theme_preset, set_theme_preset) = create_signal(String::new());
+    let (is_preset_open, set_preset_open) = create_signal(false);
+
+    let theme_res = create_resource(|| (), |_| async move {
+        api::get_theme_config().await.unwrap_or_default()
+    });
+    provide_context(theme_res);
+    let theme_cfg = move || theme_res.get().unwrap_or_default();
+
+    // Theme & color preset initialization & sync on client
     create_effect(move |_| {
         #[cfg(not(feature = "ssr"))]
         {
@@ -29,10 +37,26 @@ pub fn App() -> impl IntoView {
                     if let Ok(Some(saved)) = storage.get_item("theme") {
                         set_theme.set(saved);
                     }
+                    if let Ok(Some(saved_preset)) = storage.get_item("theme_preset") {
+                        set_theme_preset.set(saved_preset);
+                    }
                 }
             }
         }
     });
+
+    let select_preset = move |preset_id: String| {
+        #[cfg(not(feature = "ssr"))]
+        {
+            if let Some(win) = web_sys::window() {
+                if let Ok(Some(storage)) = win.local_storage() {
+                    let _ = storage.set_item("theme_preset", &preset_id);
+                }
+            }
+        }
+        set_theme_preset.set(preset_id);
+        set_preset_open.set(false);
+    };
 
     let toggle_theme = move |_| {
         set_theme.update(|t| {
@@ -88,12 +112,25 @@ pub fn App() -> impl IntoView {
             set_palette_open.update(|open| *open = !*open);
         } else if key == "Escape" {
             set_palette_open.set(false);
+            set_preset_open.set(false);
         }
     });
 
     view! {
-        <Html lang="en" attr:data-theme=move || theme.get()/>
+        <Html
+            lang="en"
+            attr:data-theme=move || theme.get()
+            attr:data-preset=move || {
+                let chosen = theme_preset.get();
+                if chosen.is_empty() {
+                    theme_cfg().active_preset
+                } else {
+                    chosen
+                }
+            }
+        />
         <Stylesheet id="leptos" href="/pkg/dev-site.css"/>
+        <Style id="ron-theme-vars">{move || theme_cfg().to_css()}</Style>
         <Title text=move || {
             let p = profile();
             if p.title.is_empty() { "Developer Portfolio".to_string() } else { p.title }
@@ -119,7 +156,7 @@ pub fn App() -> impl IntoView {
         
         // Zero-FOUC inline theme script
         <Script>
-            "try { const t = localStorage.getItem('theme') || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'); document.documentElement.setAttribute('data-theme', t); } catch(e) {}"
+            "try { const t = localStorage.getItem('theme') || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'); document.documentElement.setAttribute('data-theme', t); const p = localStorage.getItem('theme_preset'); if (p) { document.documentElement.setAttribute('data-preset', p); } } catch(e) {}"
         </Script>
         
         // Highlight.js
@@ -184,6 +221,51 @@ pub fn App() -> impl IntoView {
                             </svg>
                             <span class="cmd-palette-kbd" style="font-size: 0.65rem; padding: 1px 4px;">"⌘K"</span>
                         </button>
+                        <div class="preset-switcher">
+                            <button
+                                type="button"
+                                class="preset-trigger"
+                                aria-label="Choose color palette"
+                                aria-expanded=move || is_preset_open.get().to_string()
+                                on:click=move |_| set_preset_open.update(|v| *v = !*v)
+                            >
+                                <span class="preset-dot"></span>
+                                <span>"Colors"</span>
+                            </button>
+                            <Show when=move || is_preset_open.get()>
+                                <div class="preset-menu" role="menu">
+                                    {move || {
+                                        let cfg = theme_cfg();
+                                        let current = {
+                                            let c = theme_preset.get();
+                                            if c.is_empty() { cfg.active_preset.clone() } else { c }
+                                        };
+                                        cfg.presets.into_iter().map(|preset| {
+                                            let pid = preset.id.clone();
+                                            let is_active = pid == current;
+                                            let accent_l = preset.light.accent.clone();
+                                            let accent_d = preset.dark.accent.clone();
+                                            let bg_d = preset.dark.bg_primary.clone();
+                                            view! {
+                                                <button
+                                                    type="button"
+                                                    role="menuitem"
+                                                    class=if is_active { "preset-option active" } else { "preset-option" }
+                                                    on:click=move |_| select_preset(pid.clone())
+                                                >
+                                                    <span>{preset.label}</span>
+                                                    <span class="preset-swatches">
+                                                        <span class="preset-swatch" style=format!("background: {};", accent_l)></span>
+                                                        <span class="preset-swatch" style=format!("background: {};", accent_d)></span>
+                                                        <span class="preset-swatch" style=format!("background: {};", bg_d)></span>
+                                                    </span>
+                                                </button>
+                                            }
+                                        }).collect_view()
+                                    }}
+                                </div>
+                            </Show>
+                        </div>
                         <button class="theme-toggle" id="themeToggle" aria-label="Toggle theme" on:click=toggle_theme>
                             <svg class="icon-sun" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                 <circle cx="12" cy="12" r="5"></circle>
@@ -234,6 +316,8 @@ pub fn App() -> impl IntoView {
                         <Route path="projects" view=AdminProjects/>
                         <Route path="articles" view=AdminArticles/>
                         <Route path="books" view=AdminBooks/>
+                        <Route path="media" view=AdminMedia/>
+                        <Route path="theme" view=AdminThemeStudio/>
                         <Route path="settings" view=AdminSettings/>
                     </Route>
                     <Route path="/*any" view=NotFound/>
