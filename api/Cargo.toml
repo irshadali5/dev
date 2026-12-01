@@ -28,6 +28,8 @@ serde_json = { workspace = true, optional = true }
 shared = { path = "../shared", optional = true }
 config = { path = "../config", optional = true }
 tokio = { workspace = true, optional = true }
+webauthn-rs = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
 
 [features]
 hydrate = []
@@ -51,7 +53,9 @@ ssr = [
     "dep:serde_json",
     "dep:shared",
     "dep:config",
-    "dep:tokio"
+    "dep:tokio",
+    "dep:webauthn-rs",
+    "dep:base64"
 ]
 
 [lints]
