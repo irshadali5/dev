@@ -1,3 +1,4 @@
+pub mod webauthn;
 pub mod crypto;
 pub mod service;
 
