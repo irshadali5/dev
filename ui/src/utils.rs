@@ -229,3 +229,37 @@ pub fn render_markdown_preview(md: &str) -> String {
     html::push_html(&mut html_out, events.into_iter());
     html_out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_url_encode_query() {
+        assert_eq!(url_encode_query("Rust & Systems"), "Rust%20%26%20Systems");
+        assert_eq!(url_encode_query("hello-world_1.0"), "hello-world_1.0");
+    }
+
+    #[test]
+    fn test_estimate_html_reading_time() {
+        let html = format!("<p>{}</p>", "word ".repeat(450));
+        assert_eq!(estimate_html_reading_time(&html), 3);
+    }
+
+    #[test]
+    fn test_extract_toc_preserves_document_order() {
+        let html = r##"<h2 id="intro"><a href="#intro">#</a>Intro</h2><h3 id="sub-a"><a href="#sub-a">#</a>Sub A</h3><h2 id="arch"><a href="#arch">#</a>Architecture</h2>"##;
+        let toc = extract_toc_from_html(html);
+        assert_eq!(toc.len(), 3);
+        assert_eq!(toc[0], (2, "Intro".to_string(), "intro".to_string()));
+        assert_eq!(toc[1], (3, "Sub A".to_string(), "sub-a".to_string()));
+        assert_eq!(toc[2], (2, "Architecture".to_string(), "arch".to_string()));
+    }
+
+    #[test]
+    fn test_render_markdown_preview_closes_callout_div() {
+        let html = render_markdown_preview("[!NOTE] Check invariants.");
+        assert!(html.contains(r#"class="callout callout-note""#));
+        assert!(html.contains("</div>"));
+    }
+}
