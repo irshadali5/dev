@@ -191,6 +191,19 @@ fn init_schema(
         db.execute(ddl, ())?;
     }
 
+    // Best-effort secondary indexes on hot lookup columns (non-fatal across engine versions)
+    let indexes = [
+        "CREATE INDEX IF NOT EXISTS idx_articles_slug ON articles (slug)",
+        "CREATE INDEX IF NOT EXISTS idx_page_views_slug ON page_views (slug)",
+        "CREATE INDEX IF NOT EXISTS idx_article_likes_slug ON article_likes (slug)",
+        "CREATE INDEX IF NOT EXISTS idx_article_comments_slug ON article_comments (article_slug)",
+        "CREATE INDEX IF NOT EXISTS idx_users_email ON users (email)",
+        "CREATE INDEX IF NOT EXISTS idx_newsletter_email ON newsletter_subscribers (email)",
+    ];
+    for idx_sql in indexes {
+        let _ = db.execute(idx_sql, ());
+    }
+
     seed_initial_data(conn)?;
 
     Ok(())
