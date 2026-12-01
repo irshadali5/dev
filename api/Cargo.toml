@@ -27,6 +27,7 @@ reqwest = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 shared = { path = "../shared", optional = true }
 config = { path = "../config", optional = true }
+tokio = { workspace = true, optional = true }
 
 [features]
 hydrate = []
@@ -49,7 +50,8 @@ ssr = [
     "dep:reqwest",
     "dep:serde_json",
     "dep:shared",
-    "dep:config"
+    "dep:config",
+    "dep:tokio"
 ]
 
 [lints]
