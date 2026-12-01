@@ -352,11 +352,14 @@ pub async fn mark_contact_message_read(id: String) -> Result<(), ServerFnError> 
         verify_admin().await?;
         use database::repositories::ContactRepository;
         let conn = expect_context::<database::DatabaseConnection>();
-        let repo = ContactRepository::new(conn);
+        let repo = ContactRepository::new(conn.clone());
         let uuid = uuid::Uuid::parse_str(&id).map_err(|e| ServerFnError::new(e.to_string()))?;
         repo.mark_as_read(uuid)
             .await
-            .map_err(|e| ServerFnError::new(e.to_string()))
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let audit = database::repositories::AuditRepository::new(conn);
+        let _ = audit.record_event("mark_message_read", &id, "success").await;
+        Ok(())
     }
     #[cfg(not(feature = "ssr"))]
     {
@@ -372,11 +375,14 @@ pub async fn delete_contact_message(id: String) -> Result<(), ServerFnError> {
         verify_admin().await?;
         use database::repositories::ContactRepository;
         let conn = expect_context::<database::DatabaseConnection>();
-        let repo = ContactRepository::new(conn);
+        let repo = ContactRepository::new(conn.clone());
         let uuid = uuid::Uuid::parse_str(&id).map_err(|e| ServerFnError::new(e.to_string()))?;
         repo.delete_message(uuid)
             .await
-            .map_err(|e| ServerFnError::new(e.to_string()))
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let audit = database::repositories::AuditRepository::new(conn);
+        let _ = audit.record_event("delete_message", &id, "success").await;
+        Ok(())
     }
     #[cfg(not(feature = "ssr"))]
     {
