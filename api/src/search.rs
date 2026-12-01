@@ -1,5 +1,7 @@
 use leptos::*;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ssr")]
+use crate::auth::verify_admin;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct UiSearchResult {
@@ -15,14 +17,17 @@ pub async fn search_content(query: String) -> Result<Vec<UiSearchResult>, Server
     {
         let search_service = expect_context::<search::SearchService>();
         let results = search_service.search(&query).unwrap_or_default();
-        
-        let ui_results = results.into_iter().map(|r| UiSearchResult {
-            title: r.title,
-            slug: r.slug,
-            doc_type: r.doc_type,
-            snippet: r.snippet,
-        }).collect();
-        
+
+        let ui_results = results
+            .into_iter()
+            .map(|r| UiSearchResult {
+                title: r.title,
+                slug: r.slug,
+                doc_type: r.doc_type,
+                snippet: r.snippet,
+            })
+            .collect();
+
         Ok(ui_results)
     }
     #[cfg(not(feature = "ssr"))]
@@ -35,12 +40,13 @@ pub async fn search_content(query: String) -> Result<Vec<UiSearchResult>, Server
 pub async fn rebuild_search_index() -> Result<(), ServerFnError> {
     #[cfg(feature = "ssr")]
     {
+        verify_admin().await?;
         let search_service = expect_context::<search::SearchService>();
         let conn = expect_context::<database::DatabaseConnection>();
-        search_service.index_articles(conn).await.map_err(|e| {
-            let err: ServerFnError = ServerFnError::new(e.to_string());
-            err
-        })?;
+        search_service
+            .index_articles(conn)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
         Ok(())
     }
     #[cfg(not(feature = "ssr"))]
