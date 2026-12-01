@@ -315,8 +315,26 @@ pub fn AdminArticles() -> impl IntoView {
                         } else {
                             view! {
                                 <div style="margin-top: 1rem; display: flex; flex-direction: column; gap: 0.35rem;">
-                                    {urls.into_iter().map(|u| view! {
-                                        <code style="font-size: 0.8rem;">{format!("![image]({})", u)}</code>
+                                    {urls.into_iter().map(|u| {
+                                        let del_target = u.clone();
+                                        let md_snippet = format!("![image]({})", u);
+                                        view! {
+                                            <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;">
+                                                <code style="font-size: 0.85rem;">{md_snippet}</code>
+                                                <button
+                                                    type="button"
+                                                    class="glass-button btn-sm"
+                                                    on:click=move |_| {
+                                                        let target = del_target.clone();
+                                                        spawn_local(async move {
+                                                            if api::delete_media(target).await.is_ok() {
+                                                                set_media_refresh.update(|v| *v += 1);
+                                                            }
+                                                        });
+                                                    }
+                                                >"Delete"</button>
+                                            </div>
+                                        }
                                     }).collect_view()}
                                 </div>
                             }.into_view()
