@@ -199,6 +199,32 @@ impl CircuitBreaker {
     }
 }
 
+
+/// Converts arbitrary text into a clean ASCII URL slug.
+pub fn slugify(input: &str) -> String {
+    let slug: String = input
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    if slug.is_empty() {
+        "untitled".to_string()
+    } else {
+        slug
+    }
+}
+
+/// Computes bounded exponential backoff in milliseconds (`base_ms * 2^attempt`, capped at `max_ms`).
+pub fn retry_backoff_ms(attempt: u32, base_ms: u64, max_ms: u64) -> u64 {
+    let shift = attempt.min(20);
+    let delay = base_ms.saturating_mul(1u64 << shift);
+    delay.min(max_ms)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,5 +276,14 @@ mod tests {
         assert!(!CircuitBreaker::allow(svc, 60));
         CircuitBreaker::record_success(svc);
         assert!(CircuitBreaker::allow(svc, 60));
+    }
+
+    #[test]
+    fn test_slugify_and_backoff() {
+        assert_eq!(slugify("Hello, Rust & Systems!"), "hello-rust-systems");
+        assert_eq!(slugify("   "), "untitled");
+        assert_eq!(retry_backoff_ms(0, 100, 5000), 100);
+        assert_eq!(retry_backoff_ms(3, 100, 5000), 800);
+        assert_eq!(retry_backoff_ms(10, 100, 5000), 5000);
     }
 }
