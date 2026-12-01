@@ -56,3 +56,5 @@ content/.search_index/
 /backups/
 
 
+*.tar.gz
+*.zip
