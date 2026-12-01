@@ -416,7 +416,7 @@ pub fn ArticlePage() -> impl IntoView {
                                                 let share_base = profile_res
                                                     .and_then(|r| r.get())
                                                     .map(|p| p.site_url.trim_end_matches('/').to_string())
-                                                    .unwrap_or_else(|| "https://irshadali.org".to_string());
+                                                    .unwrap_or_default();
                                                 let share_url = format!("{}/articles/{}", share_base, current_slug);
                                                 let share_title = art.title.clone();
                                                 let list = all_articles_res.get().unwrap_or_default();
