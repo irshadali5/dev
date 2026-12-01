@@ -1,7 +1,7 @@
 use crate::{sql_escape, DatabaseConnection};
 use chrono::{DateTime, Utc};
 use domain::models::{
-    Article, ArticleComment, Book, ContactMessage, NewsletterSubscriber, Project, Skill,
+    Article, ArticleComment, AuditLogEntry, Book, ContactMessage, NewsletterSubscriber, Project, Skill,
     TimelineItem, User,
 };
 use std::error::Error;
@@ -267,6 +267,18 @@ impl ArticleRepository {
             pub_int,
             now_str,
             id
+        );
+        db.execute(&sql, ())?;
+        Ok(())
+    }
+
+    pub async fn set_article_published(&self, id: Uuid, published: bool) -> DbResult<()> {
+        let db = self.conn.inner();
+        let now_str = Utc::now().to_rfc3339();
+        let pub_int = if published { 1 } else { 0 };
+        let sql = format!(
+            "UPDATE articles SET published = {}, updated_at = '{}' WHERE id = '{}'",
+            pub_int, now_str, id
         );
         db.execute(&sql, ())?;
         Ok(())
@@ -1120,6 +1132,60 @@ impl CommentRepository {
     }
 }
 
+
+pub struct AuditRepository {
+    conn: DatabaseConnection,
+}
+
+impl AuditRepository {
+    pub fn new(conn: DatabaseConnection) -> Self {
+        Self { conn }
+    }
+
+    pub async fn record_event(&self, action: &str, target: &str, status: &str) -> DbResult<()> {
+        let db = self.conn.inner();
+        let id = Uuid::new_v4().to_string();
+        let now_str = Utc::now().to_rfc3339();
+        let sql = format!(
+            "INSERT INTO audit_logs (id, action, target, status, created_at) VALUES ('{}', '{}', '{}', '{}', '{}')",
+            id,
+            sql_escape(action),
+            sql_escape(target),
+            sql_escape(status),
+            now_str
+        );
+        db.execute(&sql, ())?;
+        Ok(())
+    }
+
+    pub async fn get_recent_logs(&self, limit: usize) -> DbResult<Vec<AuditLogEntry>> {
+        let db = self.conn.inner();
+        let cap = limit.clamp(1, 200);
+        let sql = format!(
+            "SELECT id, action, target, status, created_at FROM audit_logs ORDER BY row_id DESC LIMIT {}",
+            cap
+        );
+        let rows = db.query(&sql, ())?;
+        let mut entries = Vec::new();
+        for row_res in rows {
+            let row = row_res?;
+            let id: String = row.get(0)?;
+            let action: String = row.get(1)?;
+            let target: String = row.get(2)?;
+            let status: String = row.get(3)?;
+            let created_str: String = row.get(4)?;
+            entries.push(AuditLogEntry {
+                id,
+                action,
+                target,
+                status,
+                created_at: parse_dt(&created_str),
+            });
+        }
+        Ok(entries)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1175,5 +1241,22 @@ mod tests {
         analytics_repo.record_view("test-post").await.unwrap();
         let count = analytics_repo.get_view_count("test-post").await.unwrap();
         assert_eq!(count, 2);
+        let all_views = analytics_repo.get_all_page_views().await.unwrap();
+        assert_eq!(all_views.len(), 1);
+        assert_eq!(all_views[0].0, "test-post");
+
+        // Test Contact unread count + delete
+        assert_eq!(contact_repo.get_unread_count().await.unwrap(), 1);
+        contact_repo.mark_as_read(msg.id).await.unwrap();
+        assert_eq!(contact_repo.get_unread_count().await.unwrap(), 0);
+        contact_repo.delete_message(msg.id).await.unwrap();
+        assert!(contact_repo.get_messages().await.unwrap().is_empty());
+
+        // Test Audit Logs
+        let audit_repo = AuditRepository::new(conn);
+        audit_repo.record_event("login", "admin@example.com", "success").await.unwrap();
+        let logs = audit_repo.get_recent_logs(10).await.unwrap();
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0].action, "login");
     }
 }
