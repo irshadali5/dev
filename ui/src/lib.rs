@@ -158,6 +158,7 @@ pub fn App() -> impl IntoView {
                 }
             }}
             <CommandPalette is_open=is_palette_open set_open=set_palette_open/>
+            <a href="#app" class="sr-only focus:not-sr-only" style="position:absolute;left:-9999px;top:auto;width:1px;height:1px;overflow:hidden;">"Skip to main content"</a>
             <nav class="navbar" id="navbar">
                 <div class="nav-container">
                     <A href="/" class="nav-logo">
@@ -192,7 +193,7 @@ pub fn App() -> impl IntoView {
                                 <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
                             </svg>
                         </button>
-                        <button class="mobile-menu-btn" id="mobileMenuBtn" aria-label="Menu" on:click=toggle_menu>
+                        <button class="mobile-menu-btn" id="mobileMenuBtn" aria-label="Menu" aria-expanded=move || is_menu_open.get().to_string() on:click=toggle_menu>
                             <span class=move || if is_menu_open.get() { "open" } else { "" }></span>
                             <span class=move || if is_menu_open.get() { "open" } else { "" }></span>
                             <span class=move || if is_menu_open.get() { "open" } else { "" }></span>
