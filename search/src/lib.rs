@@ -7,6 +7,9 @@ use tantivy::snippet::SnippetGenerator;
 use tantivy::{schema::*, Index, TantivyDocument};
 use thiserror::Error;
 
+/// Cap indexed document body size to 256 KiB so multi-megabyte files cannot stall startup or OOM.
+const MAX_INDEXED_BODY_BYTES: usize = 256 * 1024;
+
 #[derive(Error, Debug)]
 pub enum SearchError {
     #[error("Tantivy error: {0}")]
@@ -23,6 +26,39 @@ pub struct SearchResult {
     pub slug: String,
     pub doc_type: String,
     pub snippet: String,
+}
+
+/// Strips HTML tags so search matches prose instead of markup attributes like `div` or `class`.
+fn strip_html_tags(input: &str) -> String {
+    let mut out = String::with_capacity(input.len().min(MAX_INDEXED_BODY_BYTES));
+    let mut in_tag = false;
+    for ch in input.chars() {
+        match ch {
+            '<' => {
+                in_tag = true;
+                out.push(' ');
+            }
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+        if out.len() >= MAX_INDEXED_BODY_BYTES {
+            break;
+        }
+    }
+    out
+}
+
+/// UTF-8 safe prefix truncation to `max_bytes`.
+fn truncate_utf8(input: &str, max_bytes: usize) -> &str {
+    if input.len() <= max_bytes {
+        return input;
+    }
+    let mut idx = max_bytes;
+    while idx > 0 && !input.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    &input[..idx]
 }
 
 #[derive(Clone)]
@@ -108,8 +144,9 @@ impl SearchService {
             Ok(articles) => {
                 for article in articles {
                     let mut doc = TantivyDocument::default();
+                    let clean_body = strip_html_tags(&article.body);
                     doc.add_text(self.title_field, &article.title);
-                    doc.add_text(self.body_field, &article.body);
+                    doc.add_text(self.body_field, &clean_body);
                     doc.add_text(self.tags_field, &article.tags.join(" "));
                     doc.add_text(self.slug_field, format!("articles/{}", article.slug));
                     doc.add_text(self.type_field, "Article");
@@ -125,9 +162,9 @@ impl SearchService {
             Ok(projects) => {
                 for p in projects {
                     let mut doc = TantivyDocument::default();
+                    let body = format!("{} {}", p.description, strip_html_tags(&p.content_html));
                     doc.add_text(self.title_field, &p.title);
-                    let body = format!("{} {}", p.description, p.content_html);
-                    doc.add_text(self.body_field, &body);
+                    doc.add_text(self.body_field, truncate_utf8(&body, MAX_INDEXED_BODY_BYTES));
                     doc.add_text(self.tags_field, &p.tags.join(" "));
                     doc.add_text(self.slug_field, format!("projects/{}", p.slug));
                     doc.add_text(self.type_field, "Project");
@@ -172,7 +209,10 @@ impl SearchService {
 
                                     let mut doc = TantivyDocument::default();
                                     doc.add_text(self.title_field, &title);
-                                    doc.add_text(self.body_field, &md_content);
+                                    doc.add_text(
+                                        self.body_field,
+                                        truncate_utf8(&md_content, MAX_INDEXED_BODY_BYTES),
+                                    );
                                     doc.add_text(
                                         self.slug_field,
                                         format!("books/{}/{}", book_slug, filename),
@@ -221,7 +261,7 @@ impl SearchService {
             vec![self.title_field, self.body_field, self.tags_field],
         );
 
-        let query = query_parser.parse_query(trimmed)?;
+        let (query, _errors) = query_parser.parse_query_lenient(trimmed);
         let top_docs = searcher.search(&query, &TopDocs::with_limit(15))?;
 
         let mut snippet_generator = SnippetGenerator::create(&searcher, &*query, self.body_field)?;
@@ -265,5 +305,28 @@ impl SearchService {
         }
 
         Ok(results)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_strip_html_tags() {
+        let html = r#"<div class="prose"><h1>Rust Systems</h1><p>Zero-copy <code>io_uring</code></p></div>"#;
+        let plain = strip_html_tags(html);
+        assert!(plain.contains("Rust Systems"));
+        assert!(plain.contains("Zero-copy"));
+        assert!(!plain.contains("<div"));
+        assert!(!plain.contains("class="));
+    }
+
+    #[test]
+    fn test_truncate_utf8_boundary_safe() {
+        let s = "hello 🚀 world";
+        let t = truncate_utf8(s, 8);
+        assert!(t.len() <= 8);
+        assert!(std::str::from_utf8(t.as_bytes()).is_ok());
     }
 }
