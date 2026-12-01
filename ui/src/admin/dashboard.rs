@@ -6,12 +6,51 @@ use leptos_router::*;
 pub fn LoginPage() -> impl IntoView {
     let login_action = create_server_action::<Login>();
     let navigate = use_navigate();
+    let navigate_passkey = navigate.clone();
+
+    let (email_hint, set_email_hint) = create_signal(String::new());
+    let (passkey_busy, set_passkey_busy) = create_signal(false);
+    let (passkey_error, set_passkey_error) = create_signal(Option::<String>::None);
 
     create_effect(move |_| {
         if let Some(Ok(true)) = login_action.value().get() {
             navigate("/admin", Default::default());
         }
     });
+
+    let on_passkey_login = move |_| {
+        set_passkey_busy.set(true);
+        set_passkey_error.set(None);
+        let nav = navigate_passkey.clone();
+        let email_val = email_hint.get_untracked();
+        let email_opt = if email_val.trim().is_empty() {
+            None
+        } else {
+            Some(email_val)
+        };
+        spawn_local(async move {
+            match api::begin_passkey_login(email_opt).await {
+                Ok(challenge) => {
+                    match crate::webauthn::get_passkey_credential(&challenge.options_json).await {
+                        Ok(cred_json) => {
+                            match api::finish_passkey_login(challenge.challenge_id, cred_json).await {
+                                Ok(true) => {
+                                    nav("/admin", Default::default());
+                                }
+                                Ok(false) => {
+                                    set_passkey_error.set(Some("Passkey verification failed.".to_string()));
+                                }
+                                Err(e) => set_passkey_error.set(Some(e.to_string())),
+                            }
+                        }
+                        Err(e) => set_passkey_error.set(Some(e)),
+                    }
+                }
+                Err(e) => set_passkey_error.set(Some(e.to_string())),
+            }
+            set_passkey_busy.set(false);
+        });
+    };
 
     view! {
         <div class="auth-layout animate-slide-up">
@@ -20,7 +59,15 @@ pub fn LoginPage() -> impl IntoView {
                 <ActionForm action=login_action class="auth-form">
                     <div class="form-group">
                         <label class="form-label" for="login-email">"Email"</label>
-                        <input id="login-email" type="email" name="email" class="form-input" autocomplete="username" required=true/>
+                        <input
+                            id="login-email"
+                            type="email"
+                            name="email"
+                            class="form-input"
+                            autocomplete="username webauthn"
+                            required=true
+                            on:input=move |ev| set_email_hint.set(event_target_value(&ev))
+                        />
                     </div>
                     <div class="form-group">
                         <label class="form-label" for="login-password">"Password"</label>
@@ -30,6 +77,24 @@ pub fn LoginPage() -> impl IntoView {
                         {move || if login_action.pending().get() { "Signing in..." } else { "Login" }}
                     </button>
                 </ActionForm>
+
+                <div style="margin: 1.25rem 0; display: flex; align-items: center; gap: 0.75rem; color: var(--text-tertiary); font-size: 0.8rem;">
+                    <span style="flex: 1; height: 1px; background: var(--border);"></span>
+                    <span>"OR"</span>
+                    <span style="flex: 1; height: 1px; background: var(--border);"></span>
+                </div>
+
+                <button
+                    type="button"
+                    class="btn btn-secondary btn-block"
+                    disabled=move || passkey_busy.get()
+                    on:click=on_passkey_login
+                >
+                    {move || if passkey_busy.get() { "Waiting for authenticator..." } else { "Sign in with Passkey" }}
+                </button>
+                {move || passkey_error.get().map(|err| view! {
+                    <p class="form-error mt-4">{err}</p>
+                })}
 
                 {move || {
                     login_action.value().get().map(|res| match res {
@@ -409,6 +474,56 @@ pub fn AdminSettings() -> impl IntoView {
     });
     let logout_action = create_action(|_: &()| async move { api::logout().await });
     let pw_action = create_server_action::<api::ChangePassword>();
+    let (passkeys_ver, set_passkeys_ver) = create_signal(0u32);
+    let (passkey_label, set_passkey_label) = create_signal(String::new());
+    let (passkey_reg_busy, set_passkey_reg_busy) = create_signal(false);
+    let (passkey_msg, set_passkey_msg) = create_signal(Option::<Result<String, String>>::None);
+
+    let passkeys_res = create_resource(move || passkeys_ver.get(), |_| async move {
+        api::list_my_passkeys().await.unwrap_or_default()
+    });
+
+    let on_register_passkey = move |ev: web_sys::SubmitEvent| {
+        ev.prevent_default();
+        let label = passkey_label.get_untracked();
+        let clean_label = if label.trim().is_empty() {
+            "Admin Passkey".to_string()
+        } else {
+            label.trim().to_string()
+        };
+        set_passkey_reg_busy.set(true);
+        set_passkey_msg.set(None);
+        spawn_local(async move {
+            match api::begin_passkey_registration(clean_label.clone()).await {
+                Ok(challenge) => {
+                    match crate::webauthn::create_passkey_credential(&challenge.options_json).await {
+                        Ok(cred_json) => {
+                            match api::finish_passkey_registration(
+                                challenge.challenge_id,
+                                clean_label,
+                                cred_json,
+                            )
+                            .await
+                            {
+                                Ok(summary) => {
+                                    set_passkey_msg.set(Some(Ok(format!(
+                                        "Registered passkey "{}".",
+                                        summary.label
+                                    ))));
+                                    set_passkey_label.set(String::new());
+                                    set_passkeys_ver.update(|v| *v += 1);
+                                }
+                                Err(e) => set_passkey_msg.set(Some(Err(e.to_string()))),
+                            }
+                        }
+                        Err(e) => set_passkey_msg.set(Some(Err(e))),
+                    }
+                }
+                Err(e) => set_passkey_msg.set(Some(Err(e.to_string()))),
+            }
+            set_passkey_reg_busy.set(false);
+        });
+    };
 
     create_effect(move |_| {
         if let Some(Ok(true)) = logout_action.value().get() {
@@ -630,6 +745,87 @@ pub fn AdminSettings() -> impl IntoView {
                     Ok(_) => view! { <p class="form-success mt-4">"resume.ron validated and saved."</p> }.into_view(),
                     Err(e) => view! { <p class="form-error mt-4">{e.to_string()}</p> }.into_view(),
                 })}
+            </div>
+
+            <div class="admin-card glass-panel" style="margin-bottom: 1.5rem;">
+                <h2 class="admin-card-title">"Passkeys & WebAuthn Security"</h2>
+                <p class="text-muted mb-6">"Register hardware security keys, Touch ID, Face ID, or Windows Hello for passwordless admin sign-in."</p>
+                <form
+                    on:submit=on_register_passkey
+                    style="display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center; margin-bottom: 1.25rem;"
+                >
+                    <input
+                        type="text"
+                        class="form-input"
+                        style="flex: 1; min-width: 220px;"
+                        placeholder="Device label (e.g. MacBook Touch ID, YubiKey 5C)"
+                        prop:value=passkey_label
+                        on:input=move |ev| set_passkey_label.set(event_target_value(&ev))
+                    />
+                    <button
+                        type="submit"
+                        class="glass-button btn-primary"
+                        disabled=move || passkey_reg_busy.get()
+                    >
+                        {move || if passkey_reg_busy.get() { "Waiting for device..." } else { "Register Passkey" }}
+                    </button>
+                </form>
+                {move || passkey_msg.get().map(|res| match res {
+                    Ok(msg) => view! { <p class="form-success" style="margin-bottom: 1rem;">{msg}</p> }.into_view(),
+                    Err(err) => view! { <p class="form-error" style="margin-bottom: 1rem;">{err}</p> }.into_view(),
+                })}
+
+                <div class="table-responsive">
+                    <table class="admin-table">
+                        <thead>
+                            <tr class="table-header-row">
+                                <th class="table-th">"Device Label"</th>
+                                <th class="table-th">"Registered"</th>
+                                <th class="table-th">"Last Used"</th>
+                                <th class="table-th">"Actions"</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <Suspense fallback=move || view! { <tr><td colspan="4" class="table-td">"Loading passkeys..."</td></tr> }>
+                                {move || passkeys_res.get().map(|items| {
+                                    if items.is_empty() {
+                                        view! { <tr><td colspan="4" class="table-td text-muted">"No passkeys registered yet."</td></tr> }.into_view()
+                                    } else {
+                                        items.into_iter().map(|pk| {
+                                            let pk_id = pk.id.to_string();
+                                            let last_used = pk
+                                                .last_used_at
+                                                .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
+                                                .unwrap_or_else(|| "Never".to_string());
+                                            view! {
+                                                <tr class="table-row">
+                                                    <td class="table-td">{pk.label}</td>
+                                                    <td class="table-td font-mono">{pk.created_at.format("%Y-%m-%d").to_string()}</td>
+                                                    <td class="table-td font-mono">{last_used}</td>
+                                                    <td class="table-td">
+                                                        <button
+                                                            type="button"
+                                                            class="text-link"
+                                                            style="color: var(--color-danger, #f87171);"
+                                                            on:click=move |_| {
+                                                                let id = pk_id.clone();
+                                                                spawn_local(async move {
+                                                                    if api::delete_my_passkey(id).await.is_ok() {
+                                                                        set_passkeys_ver.update(|v| *v += 1);
+                                                                    }
+                                                                });
+                                                            }
+                                                        >"Delete"</button>
+                                                    </td>
+                                                </tr>
+                                            }
+                                        }).collect_view()
+                                    }
+                                })}
+                            </Suspense>
+                        </tbody>
+                    </table>
+                </div>
             </div>
 
             <div class="admin-card glass-panel">
@@ -1111,7 +1307,7 @@ pub fn AdminUsers() -> impl IntoView {
         async move { api::create_admin_user(e, p, r).await }
     });
 
-    let update_action = create_action(|(id, email, role, pw): &(String, String, String, Option<String>)| {
+    let update_action = leptos::create_action(|(id, email, role, pw): &(String, String, String, Option<String>)| {
         let i = id.clone();
         let e = email.clone();
         let r = role.clone();
@@ -1119,7 +1315,7 @@ pub fn AdminUsers() -> impl IntoView {
         async move { api::update_admin_user(i, e, r, p).await }
     });
 
-    let delete_action = create_action(|id: &String| {
+    let delete_action = leptos::create_action(|id: &String| {
         let i = id.clone();
         async move { api::delete_admin_user(i).await }
     });
