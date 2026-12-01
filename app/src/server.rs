@@ -1,25 +1,57 @@
 use axum::{
     body::Body,
-    extract::State,
+    extract::{Extension, State},
     http::{Request, Response, StatusCode, Uri},
     response::{IntoResponse, Response as AxumResponse},
 };
-use leptos::{LeptosOptions, view};
+use database::DatabaseConnection;
+use leptos::{view, LeptosOptions};
+use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
 use tower_http::services::ServeDir;
-use axum::extract::Extension;
-use database::DatabaseConnection;
-use serde::{Deserialize, Serialize};
+
+fn escape_xml(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for c in input.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            b' ' => out.push_str("%20"),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
 
 pub async fn file_and_error_handler(
     uri: Uri,
     State(options): State<LeptosOptions>,
     Extension(conn): Extension<DatabaseConnection>,
+    Extension(search_service): Extension<search::SearchService>,
     req: Request<Body>,
 ) -> AxumResponse {
     let root = options.site_root.clone();
-    
-    let res = get_static_file(uri.clone(), &root).await.unwrap();
+
+    let res = match get_static_file(uri.clone(), &root).await {
+        Ok(res) => res,
+        Err((status, msg)) => return (status, msg).into_response(),
+    };
 
     if res.status() == StatusCode::OK {
         res.into_response()
@@ -28,6 +60,7 @@ pub async fn file_and_error_handler(
             options.to_owned(),
             move || {
                 leptos::provide_context(conn.clone());
+                leptos::provide_context(search_service.clone());
             },
             move || view! { <ui::App/> },
         );
@@ -40,9 +73,9 @@ async fn get_static_file(
     root: &str,
 ) -> Result<Response<Body>, (StatusCode, String)> {
     let req = Request::builder()
-        .uri(uri.clone())
+        .uri(uri)
         .body(Body::empty())
-        .unwrap();
+        .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))?;
     match ServeDir::new(root).oneshot(req).await {
         Ok(res) => Ok(res.into_response()),
         Err(err) => Err((
@@ -61,9 +94,18 @@ pub async fn rss_handler(
     Extension(conn): Extension<DatabaseConnection>,
     axum::extract::Query(params): axum::extract::Query<FeedParams>,
 ) -> impl axum::response::IntoResponse {
-    use rss::{ChannelBuilder, ItemBuilder, GuidBuilder};
     use articles::service::ArticleService;
-    
+    use rss::{ChannelBuilder, GuidBuilder, ItemBuilder};
+
+    let cache_key = format!("feed:rss:{}", params.tag.as_deref().unwrap_or(""));
+    if let Some(cached) = shared::MemoryCache::get(&cache_key) {
+        return axum::response::Response::builder()
+            .header("Content-Type", "application/rss+xml; charset=utf-8")
+            .header("Cache-Control", "public, max-age=1800")
+            .body(cached)
+            .unwrap();
+    }
+
     let cfg = config::SiteConfig::load();
     let base_url = cfg.site_url.trim_end_matches('/');
     let service = ArticleService::new(conn);
@@ -72,12 +114,12 @@ pub async fn rss_handler(
         let t_lower = tag.to_lowercase();
         articles.retain(|a| a.tags.iter().any(|t| t.to_lowercase() == t_lower));
     }
-    
+
     let mut items = Vec::new();
     for article in articles {
         let url = format!("{}/articles/{}", base_url, article.slug);
         let pub_date = article.created_at.to_rfc2822();
-        
+
         let guid = GuidBuilder::default()
             .value(url.clone())
             .permalink(true)
@@ -90,10 +132,10 @@ pub async fn rss_handler(
             .pub_date(Some(pub_date))
             .guid(Some(guid))
             .build();
-            
+
         items.push(item);
     }
-    
+
     let channel = ChannelBuilder::default()
         .title(cfg.title)
         .link(base_url.to_string())
@@ -101,11 +143,14 @@ pub async fn rss_handler(
         .language(Some("en-us".to_string()))
         .items(items)
         .build();
-    
+
+    let xml = channel.to_string();
+    shared::MemoryCache::insert(cache_key, xml.clone());
+
     axum::response::Response::builder()
         .header("Content-Type", "application/rss+xml; charset=utf-8")
         .header("Cache-Control", "public, max-age=1800")
-        .body(channel.to_string())
+        .body(xml)
         .unwrap()
 }
 
@@ -114,9 +159,10 @@ pub async fn atom_handler(
     axum::extract::Query(params): axum::extract::Query<FeedParams>,
 ) -> impl axum::response::IntoResponse {
     use articles::service::ArticleService;
-    
+
     let cfg = config::SiteConfig::load();
     let base_url = cfg.site_url.trim_end_matches('/');
+    let base_escaped = escape_xml(base_url);
     let service = ArticleService::new(conn);
     let mut articles = service.get_all_articles().await.unwrap_or_default();
     if let Some(ref tag) = params.tag {
@@ -124,16 +170,16 @@ pub async fn atom_handler(
         articles.retain(|a| a.tags.iter().any(|t| t.to_lowercase() == t_lower));
     }
     let updated = chrono::Utc::now().to_rfc3339();
-    let author_escaped = cfg.author.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    let title_cfg_escaped = cfg.title.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    
+    let author_escaped = escape_xml(&cfg.author);
+    let title_cfg_escaped = escape_xml(&cfg.title);
+
     let mut entries = String::new();
     for a in articles {
-        let url = format!("{}/articles/{}", base_url, a.slug);
-        let title_escaped = a.title.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-        let desc_escaped = a.description.unwrap_or_default().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        let url_escaped = escape_xml(&format!("{}/articles/{}", base_url, a.slug));
+        let title_escaped = escape_xml(&a.title);
+        let desc_escaped = escape_xml(a.description.as_deref().unwrap_or(""));
         let item_updated = a.updated_at.to_rfc3339();
-        
+
         entries.push_str(&format!(
             r#"  <entry>
     <title>{}</title>
@@ -144,10 +190,10 @@ pub async fn atom_handler(
     <author><name>{}</name></author>
   </entry>
 "#,
-            title_escaped, url, url, item_updated, desc_escaped, author_escaped
+            title_escaped, url_escaped, url_escaped, item_updated, desc_escaped, author_escaped
         ));
     }
-    
+
     let atom = format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
@@ -158,9 +204,15 @@ pub async fn atom_handler(
   <updated>{}</updated>
   <author><name>{}</name></author>
 {}</feed>"#,
-        title_cfg_escaped, base_url, base_url, base_url, updated, author_escaped, entries
+        title_cfg_escaped,
+        base_escaped,
+        base_escaped,
+        base_escaped,
+        updated,
+        author_escaped,
+        entries
     );
-    
+
     axum::response::Response::builder()
         .header("Content-Type", "application/atom+xml; charset=utf-8")
         .header("Cache-Control", "public, max-age=1800")
@@ -188,26 +240,31 @@ struct JsonFeed {
     items: Vec<JsonFeedItem>,
 }
 
-pub async fn feed_json_handler(Extension(conn): Extension<DatabaseConnection>) -> impl axum::response::IntoResponse {
+pub async fn feed_json_handler(
+    Extension(conn): Extension<DatabaseConnection>,
+) -> impl axum::response::IntoResponse {
     use articles::service::ArticleService;
-    
+
     let cfg = config::SiteConfig::load();
     let base_url = cfg.site_url.trim_end_matches('/');
     let service = ArticleService::new(conn);
     let articles = service.get_all_articles().await.unwrap_or_default();
-    
-    let items = articles.into_iter().map(|a| {
-        let url = format!("{}/articles/{}", base_url, a.slug);
-        JsonFeedItem {
-            id: url.clone(),
-            url,
-            title: a.title,
-            summary: a.description,
-            date_published: a.created_at.to_rfc3339(),
-            date_modified: a.updated_at.to_rfc3339(),
-        }
-    }).collect();
-    
+
+    let items = articles
+        .into_iter()
+        .map(|a| {
+            let url = format!("{}/articles/{}", base_url, a.slug);
+            JsonFeedItem {
+                id: url.clone(),
+                url,
+                title: a.title,
+                summary: a.description,
+                date_published: a.created_at.to_rfc3339(),
+                date_modified: a.updated_at.to_rfc3339(),
+            }
+        })
+        .collect();
+
     let feed = JsonFeed {
         version: "https://jsonfeed.org/version/1.1".to_string(),
         title: cfg.title,
@@ -216,9 +273,9 @@ pub async fn feed_json_handler(Extension(conn): Extension<DatabaseConnection>) -
         description: cfg.tagline,
         items,
     };
-    
+
     let json_body = serde_json::to_string_pretty(&feed).unwrap_or_default();
-    
+
     axum::response::Response::builder()
         .header("Content-Type", "application/feed+json; charset=utf-8")
         .header("Cache-Control", "public, max-age=1800")
@@ -226,23 +283,33 @@ pub async fn feed_json_handler(Extension(conn): Extension<DatabaseConnection>) -
         .unwrap()
 }
 
-pub async fn sitemap_handler(Extension(conn): Extension<DatabaseConnection>) -> impl axum::response::IntoResponse {
+pub async fn sitemap_handler(
+    Extension(conn): Extension<DatabaseConnection>,
+) -> impl axum::response::IntoResponse {
+    if let Some(cached) = shared::MemoryCache::get("feed:sitemap") {
+        return axum::response::Response::builder()
+            .header("Content-Type", "application/xml; charset=utf-8")
+            .header("Cache-Control", "public, max-age=1800")
+            .body(cached)
+            .unwrap();
+    }
+
     use articles::service::ArticleService;
-    use portfolio::service::PortfolioService;
     use database::repositories::BookRepository;
-    
+    use portfolio::service::PortfolioService;
+
     let cfg = config::SiteConfig::load();
-    let base_url = cfg.site_url.trim_end_matches('/');
+    let base_url = escape_xml(cfg.site_url.trim_end_matches('/'));
     let art_service = ArticleService::new(conn.clone());
     let proj_service = PortfolioService::new(conn.clone());
     let book_repo = BookRepository::new(conn);
-    
+
     let articles = art_service.get_all_articles().await.unwrap_or_default();
     let projects = proj_service.get_all_projects().await.unwrap_or_default();
     let books = book_repo.get_all_books().await.unwrap_or_default();
-    
+
     let mut urls = String::new();
-    
+
     // Static core pages
     let static_pages = [
         ("/", "1.0", "daily"),
@@ -255,41 +322,41 @@ pub async fn sitemap_handler(Extension(conn): Extension<DatabaseConnection>) -> 
         ("/contact", "0.7", "monthly"),
         ("/tools", "0.8", "monthly"),
     ];
-    
+
     for (path, priority, freq) in static_pages {
         urls.push_str(&format!(
             "  <url>\n    <loc>{}{}</loc>\n    <changefreq>{}</changefreq>\n    <priority>{}</priority>\n  </url>\n",
             base_url, path, freq, priority
         ));
     }
-    
+
     for a in articles {
         urls.push_str(&format!(
             "  <url>\n    <loc>{}/articles/{}</loc>\n    <lastmod>{}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>\n",
             base_url,
-            a.slug,
+            escape_xml(&a.slug),
             a.updated_at.format("%Y-%m-%d")
         ));
     }
-    
+
     for p in projects {
         urls.push_str(&format!(
             "  <url>\n    <loc>{}/projects/{}</loc>\n    <lastmod>{}</lastmod>\n    <changefreq>monthly</changefreq>\n    <priority>0.8</priority>\n  </url>\n",
             base_url,
-            p.slug,
+            escape_xml(&p.slug),
             p.updated_at.format("%Y-%m-%d")
         ));
     }
-    
+
     for b in books {
         urls.push_str(&format!(
             "  <url>\n    <loc>{}/books/{}</loc>\n    <lastmod>{}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>\n",
             base_url,
-            b.slug,
+            escape_xml(&b.slug),
             b.updated_at.format("%Y-%m-%d")
         ));
     }
-    
+
     if let Ok(entries) = std::fs::read_dir("content/books") {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -299,10 +366,13 @@ pub async fn sitemap_handler(Extension(conn): Extension<DatabaseConnection>) -> 
                 if ron_path.exists() {
                     if let Ok(ron_content) = std::fs::read_to_string(&ron_path) {
                         if let Ok(meta) = ron::from_str::<domain::models::BookMeta>(&ron_content) {
+                            let safe_book_slug = escape_xml(book_slug);
                             for chapter in meta.chapters {
                                 urls.push_str(&format!(
                                     "  <url>\n    <loc>{}/books/{}/{}</loc>\n    <changefreq>monthly</changefreq>\n    <priority>0.7</priority>\n  </url>\n",
-                                    base_url, book_slug, chapter
+                                    base_url,
+                                    safe_book_slug,
+                                    escape_xml(&chapter)
                                 ));
                             }
                         }
@@ -311,13 +381,15 @@ pub async fn sitemap_handler(Extension(conn): Extension<DatabaseConnection>) -> 
             }
         }
     }
-    
+
     let sitemap = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 {}</urlset>"#,
         urls
     );
+
+    shared::MemoryCache::insert("feed:sitemap".to_string(), sitemap.clone());
 
     axum::response::Response::builder()
         .header("Content-Type", "application/xml; charset=utf-8")
@@ -355,13 +427,18 @@ pub async fn og_image_handler(
     let title = params.title.unwrap_or_else(|| cfg.author.clone());
     let subtitle = params.subtitle.unwrap_or_else(|| cfg.role.clone());
     let tag = params.tag.unwrap_or_else(|| "Rust & Systems".to_string());
-    let host_label = cfg.site_url.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/');
+    let host_label = cfg
+        .site_url
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/');
 
-    let title_escaped = title.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    let subtitle_escaped = subtitle.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    let tag_escaped = tag.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    let author_escaped = cfg.author.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    let host_escaped = host_label.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let short_name_escaped = escape_xml(&cfg.short_name);
+    let title_escaped = escape_xml(&title);
+    let subtitle_escaped = escape_xml(&subtitle);
+    let tag_escaped = escape_xml(&tag);
+    let author_escaped = escape_xml(&cfg.author);
+    let host_escaped = escape_xml(host_label);
 
     let svg = format!(
         r##"<svg width="1200" height="630" viewBox="0 0 1200 630" xmlns="http://www.w3.org/2000/svg">
@@ -392,7 +469,7 @@ pub async fn og_image_handler(
   <text x="90" y="525" font-family="system-ui, -apple-system, BlinkMacSystemFont, Roboto, sans-serif" font-size="22" font-weight="600" fill="#64748b">{}</text>
   <text x="1110" y="525" font-family="system-ui, -apple-system, BlinkMacSystemFont, Roboto, sans-serif" font-size="22" font-weight="500" fill="#64748b" text-anchor="end">{}</text>
 </svg>"##,
-        cfg.short_name, tag_escaped, title_escaped, subtitle_escaped, host_escaped, author_escaped
+        short_name_escaped, tag_escaped, title_escaped, subtitle_escaped, host_escaped, author_escaped
     );
 
     axum::response::Response::builder()
@@ -414,7 +491,7 @@ pub async fn manifest_handler() -> impl axum::response::IntoResponse {
         "theme_color": "#0f172a",
         "icons": [
             {
-                "src": format!("/api/og?title={}&subtitle=Dev", cfg.short_name),
+                "src": format!("/api/og?title={}&subtitle=Dev", percent_encode(&cfg.short_name)),
                 "sizes": "192x192 512x512",
                 "type": "image/svg+xml"
             }
@@ -462,7 +539,10 @@ pub async fn unsubscribe_handler(
         Ok(_) => (
             axum::http::StatusCode::OK,
             [("Content-Type", "text/html; charset=utf-8")],
-            format!("<h1>Unsubscribed</h1><p>{} has been unsubscribed from future updates.</p>", email.replace('<', "&lt;").replace('>', "&gt;")),
+            format!(
+                "<h1>Unsubscribed</h1><p>{} has been unsubscribed from future updates.</p>",
+                escape_xml(&email)
+            ),
         ),
         Err(_) => (
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
@@ -510,6 +590,35 @@ pub async fn health_check_handler(
     )
 }
 
+
+pub async fn readiness_check_handler(
+    axum::extract::State(conn): axum::extract::State<database::DatabaseConnection>,
+) -> impl axum::response::IntoResponse {
+    let db_ok = conn.inner().execute("SELECT 1", ()).is_ok();
+    let content_ok = std::path::Path::new("content").is_dir();
+    let ready = db_ok && content_ok;
+
+    let body = serde_json::json!({
+        "ready": ready,
+        "checks": {
+            "database": db_ok,
+            "content_dir": content_ok,
+        }
+    });
+
+    let status = if ready {
+        axum::http::StatusCode::OK
+    } else {
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    };
+
+    (
+        status,
+        [("Content-Type", "application/json; charset=utf-8")],
+        body.to_string(),
+    )
+}
+
 static HTTP_REQUESTS_TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static HTTP_REQUESTS_5XX_TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static HTTP_DURATION_MICROS_SUM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -550,7 +659,11 @@ pub async fn metrics_handler(
 ) -> impl axum::response::IntoResponse {
     use std::sync::atomic::Ordering;
     let uptime = get_uptime_secs();
-    let db_status = if conn.inner().execute("SELECT 1", ()).is_ok() { 1 } else { 0 };
+    let db_status = if conn.inner().execute("SELECT 1", ()).is_ok() {
+        1
+    } else {
+        0
+    };
     let total_reqs = HTTP_REQUESTS_TOTAL.load(Ordering::Relaxed);
     let total_5xx = HTTP_REQUESTS_5XX_TOTAL.load(Ordering::Relaxed);
     let duration_us = HTTP_DURATION_MICROS_SUM.load(Ordering::Relaxed);
@@ -606,20 +719,22 @@ pub async fn api_v1_articles_handler(
     let offset = params.offset.unwrap_or(0);
     let limit = params.limit.unwrap_or(50).min(100);
     let paged = articles.into_iter().skip(offset).take(limit);
-    
-    let json_articles: Vec<serde_json::Value> = paged.map(|a| {
-        serde_json::json!({
-            "id": a.id.to_string(),
-            "slug": a.slug,
-            "title": a.title,
-            "description": a.description,
-            "published": a.published,
-            "created_at": a.created_at.to_rfc3339(),
-            "updated_at": a.updated_at.to_rfc3339(),
-            "tags": a.tags,
-            "url": format!("/articles/{}", a.slug),
+
+    let json_articles: Vec<serde_json::Value> = paged
+        .map(|a| {
+            serde_json::json!({
+                "id": a.id.to_string(),
+                "slug": a.slug,
+                "title": a.title,
+                "description": a.description,
+                "published": a.published,
+                "created_at": a.created_at.to_rfc3339(),
+                "updated_at": a.updated_at.to_rfc3339(),
+                "tags": a.tags,
+                "url": format!("/articles/{}", a.slug),
+            })
         })
-    }).collect();
+        .collect();
 
     (
         axum::http::StatusCode::OK,
@@ -636,21 +751,22 @@ pub async fn api_v1_article_detail_handler(
     axum::extract::Path(slug): axum::extract::Path<String>,
     Extension(conn): Extension<database::DatabaseConnection>,
 ) -> impl axum::response::IntoResponse {
+    use articles::service::ArticleService;
     use database::repositories::ArticleRepository;
-    let repo = ArticleRepository::new(conn.clone());
-    
-    if let Ok(Some(article)) = repo.get_article_by_slug(&slug).await {
+
+    let service = ArticleService::new(conn.clone());
+    let repo = ArticleRepository::new(conn);
+
+    if let Ok(article) = service.get_article(&slug).await {
         let likes = repo.get_likes(&slug).await.unwrap_or(0);
         let reading_time = markdown::MarkdownService::estimate_reading_time(&article.body);
-        let parsed_html = markdown::MarkdownService::parse_to_html(&article.body);
 
         let body = serde_json::json!({
             "id": article.id.to_string(),
             "slug": article.slug,
             "title": article.title,
             "description": article.description,
-            "html": parsed_html,
-            "raw_markdown": article.body,
+            "html": article.body,
             "reading_time_minutes": reading_time,
             "likes": likes,
             "tags": article.tags,
@@ -693,18 +809,20 @@ pub async fn api_v1_projects_handler(
     let limit = params.limit.unwrap_or(50).min(100);
     let paged = projects.into_iter().skip(offset).take(limit);
 
-    let json_projs: Vec<serde_json::Value> = paged.map(|p| {
-        serde_json::json!({
-            "id": p.id.to_string(),
-            "slug": p.slug,
-            "title": p.title,
-            "description": p.description,
-            "github_url": p.github_url,
-            "live_url": p.live_url,
-            "tags": p.tags,
-            "url": format!("/projects/{}", p.slug),
+    let json_projs: Vec<serde_json::Value> = paged
+        .map(|p| {
+            serde_json::json!({
+                "id": p.id.to_string(),
+                "slug": p.slug,
+                "title": p.title,
+                "description": p.description,
+                "github_url": p.github_url,
+                "live_url": p.live_url,
+                "tags": p.tags,
+                "url": format!("/projects/{}", p.slug),
+            })
         })
-    }).collect();
+        .collect();
 
     (
         axum::http::StatusCode::OK,
@@ -717,22 +835,44 @@ pub async fn api_v1_projects_handler(
     )
 }
 
+async fn load_all_books(conn: DatabaseConnection) -> Vec<domain::models::Book> {
+    let service = books::service::BookService::new(conn);
+    let mut all = service.get_reading_list().await.unwrap_or_default();
+    if let Ok(fs_books) = service.list_books(std::path::Path::new("content/books")) {
+        for b in fs_books {
+            if !all.iter().any(|existing| existing.slug == b.slug) {
+                all.push(domain::models::Book {
+                    id: uuid::Uuid::new_v4(),
+                    slug: b.slug,
+                    title: b.title,
+                    description: Some(b.description),
+                    author_id: uuid::Uuid::nil(),
+                    created_at: chrono::Utc::now(),
+                    updated_at: chrono::Utc::now(),
+                });
+            }
+        }
+    }
+    all
+}
+
 pub async fn api_v1_books_handler(
     Extension(conn): Extension<database::DatabaseConnection>,
 ) -> impl axum::response::IntoResponse {
-    use database::repositories::BookRepository;
-    let repo = BookRepository::new(conn);
-    let books = repo.get_all_books().await.unwrap_or_default();
+    let all_books = load_all_books(conn).await;
 
-    let json_books: Vec<serde_json::Value> = books.into_iter().map(|b| {
-        serde_json::json!({
-            "id": b.id.to_string(),
-            "slug": b.slug,
-            "title": b.title,
-            "description": b.description,
-            "url": format!("/books/{}", b.slug),
+    let json_books: Vec<serde_json::Value> = all_books
+        .into_iter()
+        .map(|b| {
+            serde_json::json!({
+                "id": b.id.to_string(),
+                "slug": b.slug,
+                "title": b.title,
+                "description": b.description,
+                "url": format!("/books/{}", b.slug),
+            })
         })
-    }).collect();
+        .collect();
 
     (
         axum::http::StatusCode::OK,
@@ -752,14 +892,17 @@ pub async fn api_v1_skills_handler(
     let repo = PortfolioRepository::new(conn);
     let skills = repo.get_skills().await.unwrap_or_default();
 
-    let json_skills: Vec<serde_json::Value> = skills.into_iter().map(|s| {
-        serde_json::json!({
-            "id": s.id.to_string(),
-            "category": s.category,
-            "name": s.name,
-            "order": s.order_index,
+    let json_skills: Vec<serde_json::Value> = skills
+        .into_iter()
+        .map(|s| {
+            serde_json::json!({
+                "id": s.id.to_string(),
+                "category": s.category,
+                "name": s.name,
+                "order": s.order_index,
+            })
         })
-    }).collect();
+        .collect();
 
     (
         axum::http::StatusCode::OK,
@@ -775,19 +918,32 @@ pub async fn api_v1_skills_handler(
 pub async fn api_v1_stats_handler(
     Extension(conn): Extension<database::DatabaseConnection>,
 ) -> impl axum::response::IntoResponse {
-    use database::repositories::{AnalyticsRepository, ArticleRepository, ProjectRepository, BookRepository, PortfolioRepository};
-    
+    use articles::service::ArticleService;
+    use database::repositories::{AnalyticsRepository, PortfolioRepository};
+    use portfolio::service::PortfolioService;
+
     let analytics_repo = AnalyticsRepository::new(conn.clone());
-    let article_repo = ArticleRepository::new(conn.clone());
-    let project_repo = ProjectRepository::new(conn.clone());
-    let book_repo = BookRepository::new(conn.clone());
-    let portfolio_repo = PortfolioRepository::new(conn);
+    let article_service = ArticleService::new(conn.clone());
+    let project_service = PortfolioService::new(conn.clone());
+    let portfolio_repo = PortfolioRepository::new(conn.clone());
 
     let total_views = analytics_repo.get_total_views().await.unwrap_or(0);
-    let articles_count = article_repo.get_published_articles().await.map(|a| a.len()).unwrap_or(0);
-    let projects_count = project_repo.get_all_projects().await.map(|p| p.len()).unwrap_or(0);
-    let books_count = book_repo.get_all_books().await.map(|b| b.len()).unwrap_or(0);
-    let skills_count = portfolio_repo.get_skills().await.map(|s| s.len()).unwrap_or(0);
+    let articles_count = article_service
+        .get_all_articles()
+        .await
+        .map(|a| a.len())
+        .unwrap_or(0);
+    let projects_count = project_service
+        .get_all_projects()
+        .await
+        .map(|p| p.len())
+        .unwrap_or(0);
+    let books_count = load_all_books(conn).await.len();
+    let skills_count = portfolio_repo
+        .get_skills()
+        .await
+        .map(|s| s.len())
+        .unwrap_or(0);
     let uptime = get_uptime_secs();
 
     let stats = serde_json::json!({
@@ -814,6 +970,186 @@ pub async fn api_v1_stats_handler(
     )
 }
 
+
+fn is_safe_slug(slug: &str) -> bool {
+    let trimmed = slug.trim();
+    !trimmed.is_empty()
+        && !trimmed.contains('/')
+        && !trimmed.contains('\\')
+        && !trimmed.contains('\0')
+        && trimmed != "."
+        && trimmed != ".."
+}
+
+pub async fn api_v1_project_detail_handler(
+    axum::extract::Path(slug): axum::extract::Path<String>,
+    Extension(conn): Extension<database::DatabaseConnection>,
+) -> impl axum::response::IntoResponse {
+    use portfolio::service::PortfolioService;
+    let service = PortfolioService::new(conn);
+
+    if let Ok(Some(p)) = service.get_project_by_slug(&slug).await {
+        let body = serde_json::json!({
+            "id": p.id.to_string(),
+            "slug": p.slug,
+            "title": p.title,
+            "description": p.description,
+            "content_html": p.content_html,
+            "github_url": p.github_url,
+            "live_url": p.live_url,
+            "tags": p.tags,
+            "architecture": p.architecture,
+            "benchmarks": p.benchmarks,
+            "lessons_learned": p.lessons_learned,
+            "created_at": p.created_at.to_rfc3339(),
+            "updated_at": p.updated_at.to_rfc3339(),
+        });
+        (
+            axum::http::StatusCode::OK,
+            [
+                ("Content-Type", "application/json; charset=utf-8"),
+                ("Access-Control-Allow-Origin", "*"),
+            ],
+            body.to_string(),
+        )
+    } else {
+        (
+            axum::http::StatusCode::NOT_FOUND,
+            [
+                ("Content-Type", "application/json; charset=utf-8"),
+                ("Access-Control-Allow-Origin", "*"),
+            ],
+            serde_json::json!({"error": "Project not found", "slug": slug}).to_string(),
+        )
+    }
+}
+
+pub async fn api_v1_book_detail_handler(
+    axum::extract::Path(slug): axum::extract::Path<String>,
+) -> impl axum::response::IntoResponse {
+    if !is_safe_slug(&slug) {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            [
+                ("Content-Type", "application/json; charset=utf-8"),
+                ("Access-Control-Allow-Origin", "*"),
+            ],
+            serde_json::json!({"error": "Invalid book slug"}).to_string(),
+        );
+    }
+
+    let manifest_path = std::path::Path::new("content/books")
+        .join(&slug)
+        .join("book.ron");
+    if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
+        if let Ok(meta) = ron::from_str::<domain::models::BookMeta>(&raw) {
+            return (
+                axum::http::StatusCode::OK,
+                [
+                    ("Content-Type", "application/json; charset=utf-8"),
+                    ("Access-Control-Allow-Origin", "*"),
+                ],
+                serde_json::to_string(&meta).unwrap_or_default(),
+            );
+        }
+    }
+
+    (
+        axum::http::StatusCode::NOT_FOUND,
+        [
+            ("Content-Type", "application/json; charset=utf-8"),
+            ("Access-Control-Allow-Origin", "*"),
+        ],
+        serde_json::json!({"error": "Book not found", "slug": slug}).to_string(),
+    )
+}
+
+pub async fn api_v1_tags_handler(
+    Extension(conn): Extension<database::DatabaseConnection>,
+) -> impl axum::response::IntoResponse {
+    use articles::service::ArticleService;
+    use portfolio::service::PortfolioService;
+    use std::collections::BTreeMap;
+
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let art_service = ArticleService::new(conn.clone());
+    if let Ok(articles) = art_service.get_all_articles().await {
+        for a in articles {
+            for t in a.tags {
+                *counts.entry(t).or_insert(0) += 1;
+            }
+        }
+    }
+    let proj_service = PortfolioService::new(conn);
+    if let Ok(projects) = proj_service.get_all_projects().await {
+        for p in projects {
+            for t in p.tags {
+                *counts.entry(t).or_insert(0) += 1;
+            }
+        }
+    }
+
+    let mut items: Vec<serde_json::Value> = counts
+        .into_iter()
+        .map(|(tag, count)| serde_json::json!({ "tag": tag, "count": count }))
+        .collect();
+    items.sort_by(|a, b| {
+        b["count"]
+            .as_u64()
+            .unwrap_or(0)
+            .cmp(&a["count"].as_u64().unwrap_or(0))
+    });
+
+    (
+        axum::http::StatusCode::OK,
+        [
+            ("Content-Type", "application/json; charset=utf-8"),
+            ("Access-Control-Allow-Origin", "*"),
+            ("Cache-Control", "public, max-age=300"),
+        ],
+        serde_json::to_string(&items).unwrap_or_default(),
+    )
+}
+
+#[derive(Deserialize)]
+pub struct SearchQueryParams {
+    pub q: Option<String>,
+    pub limit: Option<usize>,
+}
+
+pub async fn api_v1_search_handler(
+    Extension(search_service): Extension<search::SearchService>,
+    axum::extract::Query(params): axum::extract::Query<SearchQueryParams>,
+) -> impl axum::response::IntoResponse {
+    let query = params.q.unwrap_or_default();
+    let limit = params.limit.unwrap_or(15).min(50);
+
+    let results: Vec<serde_json::Value> = search_service
+        .search(&query)
+        .unwrap_or_default()
+        .into_iter()
+        .take(limit)
+        .map(|r| {
+            serde_json::json!({
+                "title": r.title,
+                "slug": r.slug,
+                "doc_type": r.doc_type,
+                "snippet": r.snippet,
+                "url": format!("/{}", r.slug),
+            })
+        })
+        .collect();
+
+    (
+        axum::http::StatusCode::OK,
+        [
+            ("Content-Type", "application/json; charset=utf-8"),
+            ("Access-Control-Allow-Origin", "*"),
+        ],
+        serde_json::to_string(&results).unwrap_or_default(),
+    )
+}
+
 pub async fn api_v1_openapi_handler() -> impl axum::response::IntoResponse {
     let cfg = config::SiteConfig::load();
     let spec = serde_json::json!({
@@ -833,7 +1169,7 @@ pub async fn api_v1_openapi_handler() -> impl axum::response::IntoResponse {
             "/api/v1/articles/{slug}": {
                 "get": {
                     "summary": "Get full article content and metadata",
-                    "responses": { "200": { "description": "Full article with rendered HTML and TOC" } }
+                    "responses": { "200": { "description": "Full article with rendered HTML" } }
                 }
             },
             "/api/v1/projects": {
@@ -852,6 +1188,30 @@ pub async fn api_v1_openapi_handler() -> impl axum::response::IntoResponse {
                 "get": {
                     "summary": "List technical skills by category",
                     "responses": { "200": { "description": "JSON array of categorized skills" } }
+                }
+            },
+            "/api/v1/projects/{slug}": {
+                "get": {
+                    "summary": "Get full project case study, architecture, and benchmarks",
+                    "responses": { "200": { "description": "Project detail JSON" } }
+                }
+            },
+            "/api/v1/books/{slug}": {
+                "get": {
+                    "summary": "Get book manifest and chapter index",
+                    "responses": { "200": { "description": "Book manifest JSON" } }
+                }
+            },
+            "/api/v1/tags": {
+                "get": {
+                    "summary": "List aggregated content tags with occurrence counts",
+                    "responses": { "200": { "description": "JSON array of tag counts" } }
+                }
+            },
+            "/api/v1/search": {
+                "get": {
+                    "summary": "Full-text search across articles, projects, books, and skills",
+                    "responses": { "200": { "description": "JSON array of search results" } }
                 }
             },
             "/api/v1/stats": {
