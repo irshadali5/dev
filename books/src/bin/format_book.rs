@@ -24,8 +24,11 @@ struct BookMeta {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let source_dir = Path::new("/home/irshad/projects/02prod/webapp/src/content/chapters");
-    let target_dir = Path::new("/home/irshad/Projects/dev/content/books/production-grade-rust");
+    let mut args = std::env::args().skip(1);
+    let source_arg = args.next().unwrap_or_else(|| "chapters".to_string());
+    let target_arg = args.next().unwrap_or_else(|| "content/books/production-grade-rust".to_string());
+    let source_dir = Path::new(&source_arg);
+    let target_dir = Path::new(&target_arg);
 
     println!("Starting book content copy & formatting...");
     println!("Source: {}", source_dir.display());
