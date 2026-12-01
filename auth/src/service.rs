@@ -70,6 +70,28 @@ impl AuthService {
         Ok(token)
     }
 
+
+    pub fn issue_token(&self, user_id: Uuid, role: &str) -> Result<String, AuthError> {
+        let expiration = Utc::now()
+            .checked_add_signed(Duration::days(7))
+            .ok_or(AuthError::InvalidCredentials)?
+            .timestamp();
+
+        let claims = Claims {
+            sub: user_id,
+            role: role.to_string(),
+            exp: expiration.max(0) as usize,
+        };
+
+        let token = encode(
+            &Header::new(Algorithm::HS256),
+            &claims,
+            &EncodingKey::from_secret(self.jwt_secret.as_bytes()),
+        )?;
+
+        Ok(token)
+    }
+
     pub fn verify_token(&self, token: &str) -> Result<Claims, AuthError> {
         let validation = Validation::new(Algorithm::HS256);
         let token_data = decode::<Claims>(
