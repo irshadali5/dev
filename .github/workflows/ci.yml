@@ -36,6 +36,9 @@ jobs:
             target/
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
+      - name: Run Workspace Diagnostics
+        run: cargo xtask doctor
+
       - name: Run Workspace Check
         run: |
           cargo check --workspace
