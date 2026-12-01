@@ -2,6 +2,41 @@ use leptos::*;
 #[cfg(feature = "ssr")]
 use crate::auth::{enforce_rate_limit, verify_admin};
 
+#[cfg(feature = "ssr")]
+fn http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .build()
+            .unwrap_or_default()
+    })
+}
+
+#[cfg(feature = "ssr")]
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+#[cfg(feature = "ssr")]
+fn escape_html(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
 #[server(SubmitContactForm, "/api")]
 pub async fn submit_contact_form(
     name: String,
@@ -9,22 +44,37 @@ pub async fn submit_contact_form(
     message: String,
     honeypot: Option<String>,
 ) -> Result<bool, ServerFnError> {
-    if honeypot.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false) {
+    if honeypot
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+    {
         return Ok(true);
     }
+    let name = name.trim().to_string();
+    let email = email.trim().to_string();
+    let message = message.trim().to_string();
     if name.is_empty() || email.is_empty() || message.is_empty() {
         return Err(ServerFnError::new("All fields are required".to_string()));
     }
-    
+    if name.len() > 120 || email.len() > 254 || message.len() > 5000 {
+        return Err(ServerFnError::new(
+            "Input exceeds maximum allowed length".to_string(),
+        ));
+    }
+
     #[cfg(feature = "ssr")]
     {
         if !enforce_rate_limit("contact", 5, 300) {
-            return Err(ServerFnError::new("Too many contact requests. Please try again later.".to_string()));
+            return Err(ServerFnError::new(
+                "Too many contact requests. Please try again later.".to_string(),
+            ));
         }
         use database::repositories::ContactRepository;
         let conn = expect_context::<database::DatabaseConnection>();
         let repo = ContactRepository::new(conn);
-        repo.save_message(&name, &email, &message).await
+        repo.save_message(&name, &email, &message)
+            .await
             .map_err(|e| ServerFnError::new(e.to_string()))?;
         spawn_contact_notification(name, email, message);
         Ok(true)
@@ -37,8 +87,12 @@ pub async fn submit_contact_form(
 
 #[cfg(feature = "ssr")]
 fn spawn_contact_notification(name: String, email: String, message: String) {
-    let webhook_url = std::env::var("CONTACT_WEBHOOK_URL").ok().filter(|s| !s.trim().is_empty());
-    let resend_key = std::env::var("RESEND_API_KEY").ok().filter(|s| !s.trim().is_empty());
+    let webhook_url = std::env::var("CONTACT_WEBHOOK_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let resend_key = std::env::var("RESEND_API_KEY")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
     if webhook_url.is_none() && resend_key.is_none() {
         return;
     }
@@ -49,8 +103,8 @@ fn spawn_contact_notification(name: String, email: String, message: String) {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| cfg.email.clone());
 
-    leptos::spawn_local(async move {
-        let client = reqwest::Client::new();
+    tokio::spawn(async move {
+        let client = http_client();
         if let Some(url) = webhook_url {
             let _ = client
                 .post(&url)
@@ -64,7 +118,11 @@ fn spawn_contact_notification(name: String, email: String, message: String) {
                 .await;
         }
         if let Some(api_key) = resend_key {
-            let host = cfg.site_url.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/');
+            let host = cfg
+                .site_url
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .trim_end_matches('/');
             let from = std::env::var("MAIL_FROM")
                 .unwrap_or_else(|_| format!("Portfolio <noreply@{}>", host));
             let _ = client
@@ -85,7 +143,9 @@ fn spawn_contact_notification(name: String, email: String, message: String) {
 #[server(UnsubscribeNewsletter, "/api")]
 pub async fn unsubscribe_newsletter(email: String) -> Result<bool, ServerFnError> {
     if email.is_empty() || !email.contains('@') {
-        return Err(ServerFnError::new("Valid email address is required".to_string()));
+        return Err(ServerFnError::new(
+            "Valid email address is required".to_string(),
+        ));
     }
 
     #[cfg(feature = "ssr")]
@@ -104,25 +164,36 @@ pub async fn unsubscribe_newsletter(email: String) -> Result<bool, ServerFnError
     }
 }
 
-
 #[server(SubscribeNewsletter, "/api")]
-pub async fn subscribe_newsletter(email: String, honeypot: Option<String>) -> Result<bool, ServerFnError> {
-    if honeypot.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false) {
+pub async fn subscribe_newsletter(
+    email: String,
+    honeypot: Option<String>,
+) -> Result<bool, ServerFnError> {
+    if honeypot
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+    {
         return Ok(true);
     }
     if email.is_empty() || !email.contains('@') {
-        return Err(ServerFnError::new("Valid email address is required".to_string()));
+        return Err(ServerFnError::new(
+            "Valid email address is required".to_string(),
+        ));
     }
-    
+
     #[cfg(feature = "ssr")]
     {
         if !enforce_rate_limit("newsletter", 5, 300) {
-            return Err(ServerFnError::new("Too many subscription requests. Please try again later.".to_string()));
+            return Err(ServerFnError::new(
+                "Too many subscription requests. Please try again later.".to_string(),
+            ));
         }
         use database::repositories::NewsletterRepository;
         let conn = expect_context::<database::DatabaseConnection>();
         let repo = NewsletterRepository::new(conn);
-        repo.subscribe(&email).await
+        repo.subscribe(&email)
+            .await
             .map_err(|e| ServerFnError::new(e.to_string()))?;
         Ok(true)
     }
@@ -140,7 +211,9 @@ pub async fn get_contact_messages() -> Result<Vec<domain::models::ContactMessage
         use database::repositories::ContactRepository;
         let conn = expect_context::<database::DatabaseConnection>();
         let repo = ContactRepository::new(conn);
-        let msgs = repo.get_messages().await
+        let msgs = repo
+            .get_messages()
+            .await
             .map_err(|e| ServerFnError::new(e.to_string()))?;
         Ok(msgs)
     }
@@ -150,7 +223,6 @@ pub async fn get_contact_messages() -> Result<Vec<domain::models::ContactMessage
     }
 }
 
-
 #[server(GetNewsletterSubscriberCount, "/api")]
 pub async fn get_newsletter_subscriber_count() -> Result<usize, ServerFnError> {
     #[cfg(feature = "ssr")]
@@ -159,7 +231,10 @@ pub async fn get_newsletter_subscriber_count() -> Result<usize, ServerFnError> {
         use database::repositories::NewsletterRepository;
         let conn = expect_context::<database::DatabaseConnection>();
         let repo = NewsletterRepository::new(conn);
-        let subs = repo.get_subscribers().await.map_err(|e| ServerFnError::new(e.to_string()))?;
+        let subs = repo
+            .get_subscribers()
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
         Ok(subs.len())
     }
     #[cfg(not(feature = "ssr"))]
@@ -169,9 +244,14 @@ pub async fn get_newsletter_subscriber_count() -> Result<usize, ServerFnError> {
 }
 
 #[server(SendNewsletterCampaign, "/api")]
-pub async fn send_newsletter_campaign(subject: String, body_markdown: String) -> Result<usize, ServerFnError> {
+pub async fn send_newsletter_campaign(
+    subject: String,
+    body_markdown: String,
+) -> Result<usize, ServerFnError> {
     if subject.trim().is_empty() || body_markdown.trim().is_empty() {
-        return Err(ServerFnError::new("Subject and body are required.".to_string()));
+        return Err(ServerFnError::new(
+            "Subject and body are required.".to_string(),
+        ));
     }
 
     #[cfg(feature = "ssr")]
@@ -180,31 +260,46 @@ pub async fn send_newsletter_campaign(subject: String, body_markdown: String) ->
         use database::repositories::NewsletterRepository;
         let conn = expect_context::<database::DatabaseConnection>();
         let repo = NewsletterRepository::new(conn);
-        let subs = repo.get_subscribers().await.map_err(|e| ServerFnError::new(e.to_string()))?;
+        let subs = repo
+            .get_subscribers()
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
         if subs.is_empty() {
             return Ok(0);
         }
 
-        let resend_key = std::env::var("RESEND_API_KEY").ok().filter(|s| !s.trim().is_empty());
-        let webhook_url = std::env::var("CONTACT_WEBHOOK_URL").ok().filter(|s| !s.trim().is_empty());
+        let resend_key = std::env::var("RESEND_API_KEY")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        let webhook_url = std::env::var("CONTACT_WEBHOOK_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
         if resend_key.is_none() && webhook_url.is_none() {
-            return Err(ServerFnError::new("Configure RESEND_API_KEY or CONTACT_WEBHOOK_URL in .env to send broadcasts.".to_string()));
+            return Err(ServerFnError::new(
+                "Configure RESEND_API_KEY or CONTACT_WEBHOOK_URL in .env to send broadcasts."
+                    .to_string(),
+            ));
         }
 
         let cfg = config::SiteConfig::load();
         let base_url = cfg.site_url.trim_end_matches('/').to_string();
-        let host = base_url.trim_start_matches("https://").trim_start_matches("http://");
-        let from = std::env::var("MAIL_FROM").unwrap_or_else(|_| format!("{} <noreply@{}>", cfg.author, host));
+        let host = base_url
+            .trim_start_matches("https://")
+            .trim_start_matches("http://");
+        let from = std::env::var("MAIL_FROM")
+            .unwrap_or_else(|_| format!("{} <noreply@{}>", cfg.author, host));
         let html_body = markdown::MarkdownService::parse_to_html(&body_markdown);
-        let client = reqwest::Client::new();
+        let client = http_client();
         let mut sent = 0usize;
 
         if let Some(api_key) = resend_key {
+            let escaped_base = escape_html(&base_url);
             for sub in &subs {
-                let unsub_url = format!("{}/unsubscribe?email={}", base_url, sub.email);
+                let unsub_url = format!("{}/unsubscribe?email={}", base_url, percent_encode(&sub.email));
+                let escaped_unsub = escape_html(&unsub_url);
                 let full_html = format!(
                     "{}<hr/><p style=\"font-size:12px;color:#64748b;\">You received this because you subscribed at {}. <a href=\"{}\">Unsubscribe</a></p>",
-                    html_body, base_url, unsub_url
+                    html_body, escaped_base, escaped_unsub
                 );
                 if let Ok(resp) = client
                     .post("https://api.resend.com/emails")
@@ -227,7 +322,12 @@ pub async fn send_newsletter_campaign(subject: String, body_markdown: String) ->
             let _ = client
                 .post(&url)
                 .json(&serde_json::json!({
-                    "content": format!("Newsletter broadcast \"{}\" queued for {} subscribers:\n{}", subject, subs.len(), body_markdown),
+                    "content": format!(
+                        "Newsletter broadcast \"{}\" queued for {} subscribers:\n{}",
+                        subject,
+                        subs.len(),
+                        body_markdown
+                    ),
                     "subject": subject,
                     "subscriber_count": subs.len(),
                 }))
@@ -245,3 +345,42 @@ pub async fn send_newsletter_campaign(subject: String, body_markdown: String) ->
     }
 }
 
+#[server(MarkContactMessageRead, "/api")]
+pub async fn mark_contact_message_read(id: String) -> Result<(), ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        use database::repositories::ContactRepository;
+        let conn = expect_context::<database::DatabaseConnection>();
+        let repo = ContactRepository::new(conn);
+        let uuid = uuid::Uuid::parse_str(&id).map_err(|e| ServerFnError::new(e.to_string()))?;
+        repo.mark_as_read(uuid)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = id;
+        unreachable!()
+    }
+}
+
+#[server(DeleteContactMessage, "/api")]
+pub async fn delete_contact_message(id: String) -> Result<(), ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        use database::repositories::ContactRepository;
+        let conn = expect_context::<database::DatabaseConnection>();
+        let repo = ContactRepository::new(conn);
+        let uuid = uuid::Uuid::parse_str(&id).map_err(|e| ServerFnError::new(e.to_string()))?;
+        repo.delete_message(uuid)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = id;
+        unreachable!()
+    }
+}
