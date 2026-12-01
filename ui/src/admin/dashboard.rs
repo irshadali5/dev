@@ -4,28 +4,12 @@ use leptos_router::*;
 
 #[component]
 pub fn LoginPage() -> impl IntoView {
-    let (email, set_email) = create_signal(String::new());
-    let (password, set_password) = create_signal(String::new());
-    let (error_msg, set_error_msg) = create_signal(String::new());
-    let (success_msg, set_success_msg) = create_signal(String::new());
+    let login_action = create_server_action::<Login>();
     let navigate = use_navigate();
 
-    let login_action = create_action(move |(e, p): &(String, String)| {
-        let e = e.clone();
-        let p = p.clone();
-        let navigate = navigate.clone();
-        async move {
-            match login(e, p).await {
-                Ok(_) => {
-                    set_success_msg.set("Login successful! Redirecting...".to_string());
-                    set_error_msg.set(String::new());
-                    navigate("/admin", Default::default());
-                }
-                Err(err) => {
-                    set_error_msg.set(format!("Login failed: {}", err));
-                    set_success_msg.set(String::new());
-                }
-            }
+    create_effect(move |_| {
+        if let Some(Ok(true)) = login_action.value().get() {
+            navigate("/admin", Default::default());
         }
     });
 
@@ -33,39 +17,32 @@ pub fn LoginPage() -> impl IntoView {
         <div class="auth-layout animate-slide-up">
             <div class="auth-panel glass-panel">
                 <h1 class="auth-title">"Admin Login"</h1>
-                <form on:submit=move |ev| {
-                    ev.prevent_default();
-                    login_action.dispatch((email.get(), password.get()));
-                } class="auth-form">
+                <ActionForm action=login_action class="auth-form">
                     <div class="form-group">
-                        <label class="form-label">"Email"</label>
-                        <input type="email" class="form-input" required=true on:input=move |ev| set_email.set(event_target_value(&ev)) prop:value=email/>
+                        <label class="form-label" for="login-email">"Email"</label>
+                        <input id="login-email" type="email" name="email" class="form-input" autocomplete="username" required=true/>
                     </div>
                     <div class="form-group">
-                        <label class="form-label">"Password"</label>
-                        <input type="password" class="form-input" required=true on:input=move |ev| set_password.set(event_target_value(&ev)) prop:value=password/>
+                        <label class="form-label" for="login-password">"Password"</label>
+                        <input id="login-password" type="password" name="password" class="form-input" autocomplete="current-password" required=true/>
                     </div>
                     <button type="submit" class="glass-button btn-primary btn-block" disabled=login_action.pending()>
                         {move || if login_action.pending().get() { "Signing in..." } else { "Login" }}
                     </button>
-                </form>
+                </ActionForm>
 
                 {move || {
-                    let err = error_msg.get();
-                    if !err.is_empty() {
-                        view! { <p class="form-error">{err}</p> }.into_view()
-                    } else {
-                        view! { <span></span> }.into_view()
-                    }
-                }}
-
-                {move || {
-                    let succ = success_msg.get();
-                    if !succ.is_empty() {
-                        view! { <p class="form-success">{succ}</p> }.into_view()
-                    } else {
-                        view! { <span></span> }.into_view()
-                    }
+                    login_action.value().get().map(|res| match res {
+                        Ok(true) => view! {
+                            <p class="form-success">"Login successful! Redirecting..."</p>
+                        }.into_view(),
+                        Ok(false) => view! {
+                            <p class="form-error">"Invalid credentials."</p>
+                        }.into_view(),
+                        Err(err) => view! {
+                            <p class="form-error">{format!("Login failed: {}", err)}</p>
+                        }.into_view(),
+                    })
                 }}
             </div>
         </div>
@@ -111,14 +88,16 @@ pub fn AdminDashboard() -> impl IntoView {
                 <nav class="admin-sidebar glass-panel">
                     <h2 class="admin-sidebar-title">"Admin Panel"</h2>
                     <ul class="admin-sidebar-menu">
-                        <li><A href="/admin" exact=true class="admin-nav-link" active_class="bg-brand-500/20 text-brand-400 font-medium">"Overview"</A></li>
-                        <li><A href="/admin/analytics" class="admin-nav-link" active_class="bg-brand-500/20 text-brand-400 font-medium">"Analytics"</A></li>
-                        <li><A href="/admin/messages" class="admin-nav-link" active_class="bg-brand-500/20 text-brand-400 font-medium">"Messages"</A></li>
-                        <li><A href="/admin/portfolio" class="admin-nav-link" active_class="bg-brand-500/20 text-brand-400 font-medium">"Portfolio"</A></li>
-                        <li><A href="/admin/projects" class="admin-nav-link" active_class="bg-brand-500/20 text-brand-400 font-medium">"Projects"</A></li>
-                        <li><A href="/admin/articles" class="admin-nav-link" active_class="bg-brand-500/20 text-brand-400 font-medium">"Articles"</A></li>
-                        <li><A href="/admin/books" class="admin-nav-link" active_class="bg-brand-500/20 text-brand-400 font-medium">"Books"</A></li>
-                        <li><A href="/admin/settings" class="admin-nav-link" active_class="bg-brand-500/20 text-brand-400 font-medium">"Settings"</A></li>
+                        <li><A href="/admin" exact=true class="admin-nav-link" active_class="active">"Overview"</A></li>
+                        <li><A href="/admin/analytics" class="admin-nav-link" active_class="active">"Analytics"</A></li>
+                        <li><A href="/admin/messages" class="admin-nav-link" active_class="active">"Messages"</A></li>
+                        <li><A href="/admin/portfolio" class="admin-nav-link" active_class="active">"Portfolio"</A></li>
+                        <li><A href="/admin/projects" class="admin-nav-link" active_class="active">"Projects"</A></li>
+                        <li><A href="/admin/articles" class="admin-nav-link" active_class="active">"Articles"</A></li>
+                        <li><A href="/admin/books" class="admin-nav-link" active_class="active">"Books"</A></li>
+                        <li><A href="/admin/media" class="admin-nav-link" active_class="active">"Media"</A></li>
+                        <li><A href="/admin/theme" class="admin-nav-link" active_class="active">"Theme & Colors"</A></li>
+                        <li><A href="/admin/settings" class="admin-nav-link" active_class="active">"Settings"</A></li>
                     </ul>
                 </nav>
                 <div class="admin-content glass-panel">
@@ -414,6 +393,19 @@ pub fn AdminSettings() -> impl IntoView {
         let v = val.clone();
         async move { api::update_uses_config_ron(v).await }
     });
+    let (resume_ron, set_resume_ron) = create_signal(String::new());
+    let resume_ron_res = create_resource(|| (), |_| async move { api::get_resume_config_ron().await.unwrap_or_default() });
+    create_effect(move |_| {
+        if let Some(raw) = resume_ron_res.get() {
+            if resume_ron.get_untracked().is_empty() && !raw.is_empty() {
+                set_resume_ron.set(raw);
+            }
+        }
+    });
+    let save_resume_action = create_action(move |val: &String| {
+        let v = val.clone();
+        async move { api::update_resume_config_ron(v).await }
+    });
     let logout_action = create_action(|_: &()| async move { api::logout().await });
     let pw_action = create_server_action::<api::ChangePassword>();
 
@@ -615,6 +607,30 @@ pub fn AdminSettings() -> impl IntoView {
                 })}
             </div>
 
+            <div class="admin-card glass-panel" style="margin-bottom: 1.5rem;">
+                <h2 class="admin-card-title">"Resume Configuration (content/resume.ron)"</h2>
+                <p class="text-muted mb-6">"Edit your structured resume summary, skills, and experience entries in validated RON."</p>
+                <textarea
+                    class="form-input font-mono"
+                    rows="10"
+                    style="font-size: 0.85rem; margin-bottom: 0.75rem;"
+                    prop:value=resume_ron
+                    on:input=move |ev| set_resume_ron.set(event_target_value(&ev))
+                ></textarea>
+                <button
+                    type="button"
+                    class="glass-button btn-primary"
+                    disabled=save_resume_action.pending()
+                    on:click=move |_| save_resume_action.dispatch(resume_ron.get())
+                >
+                    {move || if save_resume_action.pending().get() { "Validating & Saving..." } else { "Save resume.ron" }}
+                </button>
+                {move || save_resume_action.value().get().map(|res| match res {
+                    Ok(_) => view! { <p class="form-success mt-4">"resume.ron validated and saved."</p> }.into_view(),
+                    Err(e) => view! { <p class="form-error mt-4">{e.to_string()}</p> }.into_view(),
+                })}
+            </div>
+
             <div class="admin-card glass-panel">
                 <h2 class="admin-card-title">"Change Admin Password"</h2>
                 <ActionForm action=pw_action class="auth-form">
@@ -636,6 +652,365 @@ pub fn AdminSettings() -> impl IntoView {
                         Err(e) => view! { <p class="text-red-400 text-sm mt-4">{e.to_string()}</p> }.into_view(),
                     })
                 }}
+            </div>
+        </div>
+    }
+}
+
+
+#[component]
+pub fn AdminThemeStudio() -> impl IntoView {
+    let (config, set_config) = create_signal(domain::models::ThemeConfig::default());
+    let (raw_ron, set_raw_ron) = create_signal(String::new());
+    let (editing_mode, set_editing_mode) = create_signal("dark".to_string());
+    let (loaded, set_loaded) = create_signal(false);
+
+    let theme_ctx = use_context::<Resource<(), domain::models::ThemeConfig>>();
+
+    let cfg_res = create_resource(|| (), |_| async move {
+        api::get_theme_config().await.unwrap_or_default()
+    });
+    let ron_res = create_resource(|| (), |_| async move {
+        api::get_theme_config_ron().await.unwrap_or_default()
+    });
+
+    create_effect(move |_| {
+        if let Some(c) = cfg_res.get() {
+            if !loaded.get_untracked() {
+                set_config.set(c);
+                set_loaded.set(true);
+            }
+        }
+    });
+    create_effect(move |_| {
+        if let Some(r) = ron_res.get() {
+            if raw_ron.get_untracked().is_empty() && !r.is_empty() {
+                set_raw_ron.set(r);
+            }
+        }
+    });
+
+    let save_visual_action = create_action(move |cfg: &domain::models::ThemeConfig| {
+        let c = cfg.clone();
+        async move { api::update_theme_structured(c).await }
+    });
+
+    let save_ron_action = create_action(move |val: &String| {
+        let v = val.clone();
+        async move { api::update_theme_config_ron(v).await }
+    });
+
+    let reset_action = create_action(|_: &()| async move { api::reset_theme_config().await });
+
+    create_effect(move |_| {
+        if let Some(Ok(pretty)) = save_visual_action.value().get() {
+            set_raw_ron.set(pretty);
+            if let Some(ctx) = theme_ctx {
+                ctx.refetch();
+            }
+        }
+    });
+
+    create_effect(move |_| {
+        if let Some(Ok(())) = save_ron_action.value().get() {
+            cfg_res.refetch();
+            set_loaded.set(false);
+            if let Some(ctx) = theme_ctx {
+                ctx.refetch();
+            }
+        }
+    });
+
+    create_effect(move |_| {
+        if let Some(Ok(defaults)) = reset_action.value().get() {
+            set_config.set(defaults);
+            ron_res.refetch();
+            set_raw_ron.set(String::new());
+            if let Some(ctx) = theme_ctx {
+                ctx.refetch();
+            }
+        }
+    });
+
+    let update_token = move |field: &'static str, value: String| {
+        let mode = editing_mode.get_untracked();
+        set_config.update(|cfg| {
+            let active_id = cfg.active_preset.clone();
+            if let Some(preset) = cfg.presets.iter_mut().find(|p| p.id == active_id) {
+                let pal = if mode == "dark" { &mut preset.dark } else { &mut preset.light };
+                match field {
+                    "bg_primary" => pal.bg_primary = value,
+                    "bg_secondary" => pal.bg_secondary = value,
+                    "bg_tertiary" => pal.bg_tertiary = value,
+                    "bg_card" => pal.bg_card = value,
+                    "text_primary" => pal.text_primary = value,
+                    "text_secondary" => pal.text_secondary = value,
+                    "text_tertiary" => pal.text_tertiary = value,
+                    "accent" => pal.accent = value,
+                    "accent_hover" => pal.accent_hover = value,
+                    "accent_light" => pal.accent_light = value,
+                    "accent_glow" => pal.accent_glow = value,
+                    "border" => pal.border = value,
+                    "success" => pal.success = value,
+                    "warning" => pal.warning = value,
+                    "danger" => pal.danger = value,
+                    "info" => pal.info = value,
+                    _ => {}
+                }
+            }
+        });
+    };
+
+    let current_palette = move || {
+        let cfg = config.get();
+        let mode = editing_mode.get();
+        cfg.active_preset_ref()
+            .map(|p| if mode == "dark" { p.dark.clone() } else { p.light.clone() })
+            .unwrap_or_else(|| domain::models::ThemeConfig::default().presets[0].dark.clone())
+    };
+
+    let color_fields: Vec<(&'static str, &'static str, bool)> = vec![
+        ("bg_primary", "--bg-primary", true),
+        ("bg_secondary", "--bg-secondary", true),
+        ("bg_tertiary", "--bg-tertiary", true),
+        ("bg_card", "--bg-card", true),
+        ("text_primary", "--text-primary", true),
+        ("text_secondary", "--text-secondary", true),
+        ("text_tertiary", "--text-tertiary", true),
+        ("accent", "--accent", true),
+        ("accent_hover", "--accent-hover", true),
+        ("border", "--border", true),
+        ("success", "--color-success", true),
+        ("warning", "--color-warning", true),
+        ("danger", "--color-danger", true),
+        ("info", "--color-info", true),
+        ("accent_light", "--accent-light", false),
+        ("accent_glow", "--accent-glow", false),
+    ];
+
+    view! {
+        <div class="animate-in fade-in">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; flex-wrap: wrap; gap: 1rem;">
+                <div>
+                    <h1 class="admin-page-title" style="margin-bottom: 0.25rem;">"Theme & Color Studio (RON)"</h1>
+                    <p class="text-muted text-sm">"Customize color palettes, presets, and typography stored in content/theme.ron."</p>
+                </div>
+                <div style="display: flex; gap: 0.75rem; flex-wrap: wrap;">
+                    <button
+                        type="button"
+                        class="glass-button btn-primary"
+                        disabled=save_visual_action.pending()
+                        on:click=move |_| save_visual_action.dispatch(config.get())
+                    >
+                        {move || if save_visual_action.pending().get() { "Saving theme.ron..." } else { "Save Visual Theme" }}
+                    </button>
+                    <button
+                        type="button"
+                        class="btn btn-secondary"
+                        disabled=reset_action.pending()
+                        on:click=move |_| reset_action.dispatch(())
+                    >
+                        "Reset Defaults"
+                    </button>
+                </div>
+            </div>
+
+            {move || save_visual_action.value().get().map(|res| match res {
+                Ok(_) => view! { <p class="form-success" style="margin-bottom: 1rem;">"Saved content/theme.ron and refreshed live styles."</p> }.into_view(),
+                Err(e) => view! { <p class="form-error" style="margin-bottom: 1rem;">{e.to_string()}</p> }.into_view(),
+            })}
+
+            <div class="admin-card glass-panel" style="margin-bottom: 1.5rem;">
+                <h2 class="admin-card-title">"Active Color Preset"</h2>
+                <div class="theme-preset-grid">
+                    {move || {
+                        let cfg = config.get();
+                        let active = cfg.active_preset.clone();
+                        cfg.presets.into_iter().map(|preset| {
+                            let pid = preset.id.clone();
+                            let is_active = pid == active;
+                            let sw_bg = preset.dark.bg_primary.clone();
+                            let sw_card = preset.dark.bg_card.clone();
+                            let sw_accent = preset.dark.accent.clone();
+                            let sw_light_accent = preset.light.accent.clone();
+                            view! {
+                                <button
+                                    type="button"
+                                    class=if is_active { "theme-preset-card active" } else { "theme-preset-card" }
+                                    on:click=move |_| {
+                                        let chosen = pid.clone();
+                                        set_config.update(|c| c.active_preset = chosen);
+                                    }
+                                >
+                                    <div class="theme-preset-header">
+                                        <span class="theme-preset-name">{preset.label}</span>
+                                        <span class="preset-swatches">
+                                            <span class="preset-swatch" style=format!("background: {};", sw_bg)></span>
+                                            <span class="preset-swatch" style=format!("background: {};", sw_card)></span>
+                                            <span class="preset-swatch" style=format!("background: {};", sw_accent)></span>
+                                            <span class="preset-swatch" style=format!("background: {};", sw_light_accent)></span>
+                                        </span>
+                                    </div>
+                                    <span class="theme-preset-desc">{preset.description}</span>
+                                </button>
+                            }
+                        }).collect_view()
+                    }}
+                </div>
+
+                <div style="display: flex; align-items: center; gap: 1rem; flex-wrap: wrap;">
+                    <label class="form-label" style="margin: 0;">"Default Visitor Mode:"</label>
+                    <button
+                        type="button"
+                        class=move || if config.get().default_mode == "dark" { "btn btn-primary" } else { "btn btn-secondary" }
+                        on:click=move |_| set_config.update(|c| c.default_mode = "dark".to_string())
+                    >"Dark"</button>
+                    <button
+                        type="button"
+                        class=move || if config.get().default_mode == "light" { "btn btn-primary" } else { "btn btn-secondary" }
+                        on:click=move |_| set_config.update(|c| c.default_mode = "light".to_string())
+                    >"Light"</button>
+                </div>
+            </div>
+
+            <div class="admin-card glass-panel" style="margin-bottom: 1.5rem;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem; flex-wrap: wrap; gap: 0.75rem;">
+                    <h2 class="admin-card-title" style="margin-bottom: 0;">"Palette Token Editor"</h2>
+                    <div style="display: flex; gap: 0.5rem;">
+                        <button
+                            type="button"
+                            class=move || if editing_mode.get() == "dark" { "btn btn-primary" } else { "btn btn-secondary" }
+                            on:click=move |_| set_editing_mode.set("dark".to_string())
+                        >"Dark Palette"</button>
+                        <button
+                            type="button"
+                            class=move || if editing_mode.get() == "light" { "btn btn-primary" } else { "btn btn-secondary" }
+                            on:click=move |_| set_editing_mode.set("light".to_string())
+                        >"Light Palette"</button>
+                    </div>
+                </div>
+
+                <div class="color-token-grid">
+                    {color_fields.into_iter().map(|(field, css_var, is_hex)| {
+                        let get_val = move || {
+                            let pal = current_palette();
+                            match field {
+                                "bg_primary" => pal.bg_primary,
+                                "bg_secondary" => pal.bg_secondary,
+                                "bg_tertiary" => pal.bg_tertiary,
+                                "bg_card" => pal.bg_card,
+                                "text_primary" => pal.text_primary,
+                                "text_secondary" => pal.text_secondary,
+                                "text_tertiary" => pal.text_tertiary,
+                                "accent" => pal.accent,
+                                "accent_hover" => pal.accent_hover,
+                                "accent_light" => pal.accent_light,
+                                "accent_glow" => pal.accent_glow,
+                                "border" => pal.border,
+                                "success" => pal.success,
+                                "warning" => pal.warning,
+                                "danger" => pal.danger,
+                                "info" => pal.info,
+                                _ => String::new(),
+                            }
+                        };
+                        view! {
+                            <div class="color-token-field">
+                                <label class="color-token-label">{css_var}</label>
+                                <div class="color-token-inputs">
+                                    {is_hex.then(|| view! {
+                                        <input
+                                            type="color"
+                                            class="color-picker-swatch"
+                                            prop:value=move || {
+                                                let v = get_val();
+                                                if v.starts_with('#') && v.len() == 7 { v } else { "#6366f1".to_string() }
+                                            }
+                                            on:input=move |ev| update_token(field, event_target_value(&ev))
+                                        />
+                                    })}
+                                    <input
+                                        type="text"
+                                        class="form-input font-mono"
+                                        style="padding: 0.45rem 0.65rem; font-size: 0.82rem;"
+                                        prop:value=get_val
+                                        on:input=move |ev| update_token(field, event_target_value(&ev))
+                                    />
+                                </div>
+                            </div>
+                        }
+                    }).collect_view()}
+                </div>
+            </div>
+
+            <div class="admin-card glass-panel" style="margin-bottom: 1.5rem;">
+                <h2 class="admin-card-title">"Typography & Layout Tokens"</h2>
+                <div class="color-token-grid">
+                    <div class="color-token-field">
+                        <label class="color-token-label">"--font-sans"</label>
+                        <input
+                            type="text"
+                            class="form-input font-mono"
+                            style="padding: 0.45rem 0.65rem; font-size: 0.82rem;"
+                            prop:value=move || config.get().typography.font_sans
+                            on:input=move |ev| set_config.update(|c| c.typography.font_sans = event_target_value(&ev))
+                        />
+                    </div>
+                    <div class="color-token-field">
+                        <label class="color-token-label">"--font-mono"</label>
+                        <input
+                            type="text"
+                            class="form-input font-mono"
+                            style="padding: 0.45rem 0.65rem; font-size: 0.82rem;"
+                            prop:value=move || config.get().typography.font_mono
+                            on:input=move |ev| set_config.update(|c| c.typography.font_mono = event_target_value(&ev))
+                        />
+                    </div>
+                    <div class="color-token-field">
+                        <label class="color-token-label">"--nav-height"</label>
+                        <input
+                            type="text"
+                            class="form-input font-mono"
+                            style="padding: 0.45rem 0.65rem; font-size: 0.82rem;"
+                            prop:value=move || config.get().typography.nav_height
+                            on:input=move |ev| set_config.update(|c| c.typography.nav_height = event_target_value(&ev))
+                        />
+                    </div>
+                    <div class="color-token-field">
+                        <label class="color-token-label">"--radius-lg"</label>
+                        <input
+                            type="text"
+                            class="form-input font-mono"
+                            style="padding: 0.45rem 0.65rem; font-size: 0.82rem;"
+                            prop:value=move || config.get().typography.radius_lg
+                            on:input=move |ev| set_config.update(|c| c.typography.radius_lg = event_target_value(&ev))
+                        />
+                    </div>
+                </div>
+            </div>
+
+            <div class="admin-card glass-panel">
+                <h2 class="admin-card-title">"Raw RON Editor (content/theme.ron)"</h2>
+                <p class="text-muted mb-6">"Add new presets or fine-tune any theme property directly in validated RON format."</p>
+                <textarea
+                    class="form-input font-mono"
+                    rows="16"
+                    style="font-size: 0.82rem; margin-bottom: 0.75rem;"
+                    prop:value=raw_ron
+                    on:input=move |ev| set_raw_ron.set(event_target_value(&ev))
+                ></textarea>
+                <button
+                    type="button"
+                    class="glass-button btn-primary"
+                    disabled=save_ron_action.pending()
+                    on:click=move |_| save_ron_action.dispatch(raw_ron.get())
+                >
+                    {move || if save_ron_action.pending().get() { "Validating & Saving..." } else { "Save theme.ron" }}
+                </button>
+                {move || save_ron_action.value().get().map(|res| match res {
+                    Ok(_) => view! { <p class="form-success mt-4">"content/theme.ron validated and saved."</p> }.into_view(),
+                    Err(e) => view! { <p class="form-error mt-4">{e.to_string()}</p> }.into_view(),
+                })}
             </div>
         </div>
     }
