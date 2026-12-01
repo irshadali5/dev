@@ -1520,6 +1520,28 @@ pub async fn api_v1_uses_handler(uri: Uri, headers: axum::http::HeaderMap) -> Ax
     respond_with_etag(&headers, &uri, &uses)
 }
 
+pub async fn api_v1_theme_handler(uri: Uri, headers: axum::http::HeaderMap) -> AxumResponse {
+    let theme = std::fs::read_to_string("content/theme.ron")
+        .ok()
+        .and_then(|raw| ron::from_str::<domain::models::ThemeConfig>(&raw).ok())
+        .unwrap_or_default();
+    respond_with_etag(&headers, &uri, &theme)
+}
+
+pub async fn theme_css_handler() -> impl axum::response::IntoResponse {
+    let theme = std::fs::read_to_string("content/theme.ron")
+        .ok()
+        .and_then(|raw| ron::from_str::<domain::models::ThemeConfig>(&raw).ok())
+        .unwrap_or_default();
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (axum::http::header::CACHE_CONTROL, "public, max-age=60"),
+        ],
+        theme.to_css(),
+    )
+}
+
 pub async fn api_v1_not_found_handler(uri: Uri, headers: axum::http::HeaderMap) -> AxumResponse {
     respond_status_serialized(
         axum::http::StatusCode::NOT_FOUND,
