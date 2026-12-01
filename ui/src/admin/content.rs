@@ -5,60 +5,161 @@ use crate::utils::render_markdown_preview;
 #[component]
 pub fn AdminPortfolio() -> impl IntoView {
     let timeline_action = create_server_action::<api::AddTimelineItem>();
+    let update_timeline_action = create_server_action::<api::UpdateTimelineItem>();
     let delete_timeline_action = create_server_action::<api::DeleteTimelineItem>();
-    
+
     let skills_action = create_server_action::<api::AddSkill>();
+    let update_skill_action = create_server_action::<api::UpdateSkill>();
     let delete_skill_action = create_server_action::<api::DeleteSkill>();
 
+    // Controlled timeline form signals
+    let (tl_edit_id, set_tl_edit_id) = create_signal(Option::<String>::None);
+    let (tl_type, set_tl_type) = create_signal("experience".to_string());
+    let (tl_title, set_tl_title) = create_signal(String::new());
+    let (tl_org, set_tl_org) = create_signal(String::new());
+    let (tl_period, set_tl_period) = create_signal(String::new());
+    let (tl_desc, set_tl_desc) = create_signal(String::new());
+    let (tl_order, set_tl_order) = create_signal(0i32);
+
+    // Controlled skill form signals
+    let (sk_edit_id, set_sk_edit_id) = create_signal(Option::<String>::None);
+    let (sk_cat, set_sk_cat) = create_signal(String::new());
+    let (sk_name, set_sk_name) = create_signal(String::new());
+    let (sk_order, set_sk_order) = create_signal(0i32);
+
     let timeline_res = create_resource(
-        move || (timeline_action.version().get(), delete_timeline_action.version().get()),
-        |_| async move { api::get_timeline().await.unwrap_or_default() }
+        move || {
+            (
+                timeline_action.version().get(),
+                update_timeline_action.version().get(),
+                delete_timeline_action.version().get(),
+            )
+        },
+        |_| async move { api::get_timeline().await.unwrap_or_default() },
     );
-    
+
     let skills_res = create_resource(
-        move || (skills_action.version().get(), delete_skill_action.version().get()),
-        |_| async move { api::get_skills().await.unwrap_or_default() }
+        move || {
+            (
+                skills_action.version().get(),
+                update_skill_action.version().get(),
+                delete_skill_action.version().get(),
+            )
+        },
+        |_| async move { api::get_skills().await.unwrap_or_default() },
     );
+
+    let reset_tl = move || {
+        set_tl_edit_id.set(None);
+        set_tl_type.set("experience".to_string());
+        set_tl_title.set(String::new());
+        set_tl_org.set(String::new());
+        set_tl_period.set(String::new());
+        set_tl_desc.set(String::new());
+        set_tl_order.set(0);
+    };
+
+    let reset_sk = move || {
+        set_sk_edit_id.set(None);
+        set_sk_cat.set(String::new());
+        set_sk_name.set(String::new());
+        set_sk_order.set(0);
+    };
+
+    let on_tl_submit = move |ev: web_sys::SubmitEvent| {
+        ev.prevent_default();
+        if let Some(id) = tl_edit_id.get() {
+            update_timeline_action.dispatch(api::UpdateTimelineItem {
+                id,
+                item_type: tl_type.get(),
+                title: tl_title.get(),
+                organization: tl_org.get(),
+                period: tl_period.get(),
+                description: tl_desc.get(),
+                order_index: tl_order.get(),
+            });
+        } else {
+            timeline_action.dispatch(api::AddTimelineItem {
+                item_type: tl_type.get(),
+                title: tl_title.get(),
+                organization: tl_org.get(),
+                period: tl_period.get(),
+                description: tl_desc.get(),
+                order_index: tl_order.get(),
+            });
+        }
+        reset_tl();
+    };
+
+    let on_sk_submit = move |ev: web_sys::SubmitEvent| {
+        ev.prevent_default();
+        if let Some(id) = sk_edit_id.get() {
+            update_skill_action.dispatch(api::UpdateSkill {
+                id,
+                category: sk_cat.get(),
+                name: sk_name.get(),
+                order_index: sk_order.get(),
+            });
+        } else {
+            skills_action.dispatch(api::AddSkill {
+                category: sk_cat.get(),
+                name: sk_name.get(),
+                order_index: sk_order.get(),
+            });
+        }
+        reset_sk();
+    };
 
     view! {
         <div class="animate-in fade-in">
             <h1 class="admin-page-title">"Portfolio Management"</h1>
-            
+
             <div class="admin-card glass-panel mb-6" style="margin-bottom: 2rem;">
-                <h2 class="admin-card-title">"Add Timeline Item (Experience/Education/Certification)"</h2>
-                <ActionForm action=timeline_action class="auth-form">
+                <h2 class="admin-card-title">
+                    {move || if tl_edit_id.get().is_some() { "Edit Timeline Item" } else { "Add Timeline Item (Experience/Education/Certification)" }}
+                </h2>
+                <form on:submit=on_tl_submit class="auth-form">
                     <div class="form-group" style="margin-bottom: 1rem;">
                         <label class="form-label">"Type"</label>
-                        <select name="item_type" class="form-input">
+                        <select class="form-input" prop:value=tl_type on:change=move |ev| set_tl_type.set(event_target_value(&ev))>
                             <option value="experience">"Experience"</option>
                             <option value="certification">"Certification / Course"</option>
                             <option value="education">"Education"</option>
                         </select>
                     </div>
                     <div class="form-group" style="margin-bottom: 1rem;">
-                        <label class="form-label">"Title (e.g. Junior Developer)"</label>
-                        <input type="text" name="title" class="form-input" required=true/>
+                        <label class="form-label">"Title"</label>
+                        <input type="text" class="form-input" required=true prop:value=tl_title on:input=move |ev| set_tl_title.set(event_target_value(&ev))/>
                     </div>
                     <div class="form-group" style="margin-bottom: 1rem;">
-                        <label class="form-label">"Organization (e.g. Company Name)"</label>
-                        <input type="text" name="organization" class="form-input" required=true/>
+                        <label class="form-label">"Organization"</label>
+                        <input type="text" class="form-input" required=true prop:value=tl_org on:input=move |ev| set_tl_org.set(event_target_value(&ev))/>
                     </div>
                     <div class="form-group" style="margin-bottom: 1rem;">
-                        <label class="form-label">"Period (e.g. 2023 - Present)"</label>
-                        <input type="text" name="period" class="form-input" required=true/>
+                        <label class="form-label">"Period"</label>
+                        <input type="text" class="form-input" required=true prop:value=tl_period on:input=move |ev| set_tl_period.set(event_target_value(&ev))/>
                     </div>
                     <div class="form-group" style="margin-bottom: 1rem;">
                         <label class="form-label">"Description"</label>
-                        <textarea name="description" class="form-input" required=true></textarea>
+                        <textarea class="form-input" required=true prop:value=tl_desc on:input=move |ev| set_tl_desc.set(event_target_value(&ev))></textarea>
                     </div>
                     <div class="form-group" style="margin-bottom: 1rem;">
                         <label class="form-label">"Order Index (lower is first)"</label>
-                        <input type="number" name="order_index" class="form-input" value="0"/>
+                        <input type="number" class="form-input" prop:value=tl_order on:input=move |ev| {
+                            if let Ok(n) = event_target_value(&ev).parse::<i32>() { set_tl_order.set(n); }
+                        }/>
                     </div>
-                    <button type="submit" class="glass-button btn-primary">"Add Timeline Item"</button>
-                </ActionForm>
+                    <div style="display: flex; gap: 0.5rem;">
+                        <button type="submit" class="glass-button btn-primary">
+                            {move || if tl_edit_id.get().is_some() { "Update Timeline Item" } else { "Add Timeline Item" }}
+                        </button>
+                        {move || tl_edit_id.get().is_some().then(|| view! {
+                            <button type="button" class="btn btn-secondary" on:click=move |_| reset_tl()>"Cancel"</button>
+                        })}
+                    </div>
+                </form>
             </div>
-            
+
             <div class="admin-card glass-panel mb-6" style="margin-bottom: 2rem;">
                 <h2 class="admin-card-title">"Existing Timeline Items"</h2>
                 <div class="table-responsive">
@@ -73,12 +174,28 @@ pub fn AdminPortfolio() -> impl IntoView {
                             {move || timeline_res.get().map(|items| {
                                 items.into_iter().map(|item| {
                                     let id = item.id.to_string();
+                                    let eid = id.clone();
+                                    let etype = item.item_type.clone();
+                                    let etitle = item.title.clone();
+                                    let eorg = item.organization.clone();
+                                    let eper = item.period.clone();
+                                    let edesc = item.description.clone();
+                                    let eord = item.order_index;
                                     view! {
                                         <tr class="table-row">
                                             <td class="table-td">{item.item_type}</td>
                                             <td class="table-td">{item.title}</td>
                                             <td class="table-td">{item.organization}</td>
-                                            <td class="table-td">
+                                            <td class="table-td" style="display: flex; gap: 0.75rem; align-items: center;">
+                                                <button type="button" class="text-link" on:click=move |_| {
+                                                    set_tl_edit_id.set(Some(eid.clone()));
+                                                    set_tl_type.set(etype.clone());
+                                                    set_tl_title.set(etitle.clone());
+                                                    set_tl_org.set(eorg.clone());
+                                                    set_tl_period.set(eper.clone());
+                                                    set_tl_desc.set(edesc.clone());
+                                                    set_tl_order.set(eord);
+                                                }>"Edit"</button>
                                                 <ActionForm action=delete_timeline_action>
                                                     <input type="hidden" name="id" value=id/>
                                                     <button type="submit" class="text-link" style="color: #ff5555;">"Delete"</button>
@@ -92,26 +209,37 @@ pub fn AdminPortfolio() -> impl IntoView {
                     </table>
                 </div>
             </div>
-            
+
             <div class="admin-card glass-panel mb-6" style="margin-bottom: 2rem;">
-                <h2 class="admin-card-title">"Add Skill"</h2>
-                <ActionForm action=skills_action class="auth-form">
+                <h2 class="admin-card-title">
+                    {move || if sk_edit_id.get().is_some() { "Edit Skill" } else { "Add Skill" }}
+                </h2>
+                <form on:submit=on_sk_submit class="auth-form">
                     <div class="form-group" style="margin-bottom: 1rem;">
-                        <label class="form-label">"Category (e.g. Languages & Frameworks)"</label>
-                        <input type="text" name="category" class="form-input" required=true/>
+                        <label class="form-label">"Category"</label>
+                        <input type="text" class="form-input" required=true prop:value=sk_cat on:input=move |ev| set_sk_cat.set(event_target_value(&ev))/>
                     </div>
                     <div class="form-group" style="margin-bottom: 1rem;">
-                        <label class="form-label">"Skill Name (e.g. Rust)"</label>
-                        <input type="text" name="name" class="form-input" required=true/>
+                        <label class="form-label">"Skill Name"</label>
+                        <input type="text" class="form-input" required=true prop:value=sk_name on:input=move |ev| set_sk_name.set(event_target_value(&ev))/>
                     </div>
                     <div class="form-group" style="margin-bottom: 1rem;">
                         <label class="form-label">"Order Index"</label>
-                        <input type="number" name="order_index" class="form-input" value="0"/>
+                        <input type="number" class="form-input" prop:value=sk_order on:input=move |ev| {
+                            if let Ok(n) = event_target_value(&ev).parse::<i32>() { set_sk_order.set(n); }
+                        }/>
                     </div>
-                    <button type="submit" class="glass-button btn-primary">"Add Skill"</button>
-                </ActionForm>
+                    <div style="display: flex; gap: 0.5rem;">
+                        <button type="submit" class="glass-button btn-primary">
+                            {move || if sk_edit_id.get().is_some() { "Update Skill" } else { "Add Skill" }}
+                        </button>
+                        {move || sk_edit_id.get().is_some().then(|| view! {
+                            <button type="button" class="btn btn-secondary" on:click=move |_| reset_sk()>"Cancel"</button>
+                        })}
+                    </div>
+                </form>
             </div>
-            
+
             <div class="admin-card glass-panel mb-6" style="margin-bottom: 2rem;">
                 <h2 class="admin-card-title">"Existing Skills"</h2>
                 <div class="table-responsive">
@@ -125,11 +253,21 @@ pub fn AdminPortfolio() -> impl IntoView {
                             {move || skills_res.get().map(|items| {
                                 items.into_iter().map(|item| {
                                     let id = item.id.to_string();
+                                    let eid = id.clone();
+                                    let ecat = item.category.clone();
+                                    let ename = item.name.clone();
+                                    let eord = item.order_index;
                                     view! {
                                         <tr class="table-row">
                                             <td class="table-td">{item.category}</td>
                                             <td class="table-td">{item.name}</td>
-                                            <td class="table-td">
+                                            <td class="table-td" style="display: flex; gap: 0.75rem; align-items: center;">
+                                                <button type="button" class="text-link" on:click=move |_| {
+                                                    set_sk_edit_id.set(Some(eid.clone()));
+                                                    set_sk_cat.set(ecat.clone());
+                                                    set_sk_name.set(ename.clone());
+                                                    set_sk_order.set(eord);
+                                                }>"Edit"</button>
                                                 <ActionForm action=delete_skill_action>
                                                     <input type="hidden" name="id" value=id/>
                                                     <button type="submit" class="text-link" style="color: #ff5555;">"Delete"</button>
@@ -150,48 +288,119 @@ pub fn AdminPortfolio() -> impl IntoView {
 #[component]
 pub fn AdminProjects() -> impl IntoView {
     let add_action = create_server_action::<api::AddProject>();
+    let update_action = create_server_action::<api::UpdateProject>();
     let delete_action = create_server_action::<api::DeleteProject>();
 
+    let (editing_id, set_editing_id) = create_signal(Option::<String>::None);
+    let (slug_in, set_slug_in) = create_signal(String::new());
+    let (title_in, set_title_in) = create_signal(String::new());
+    let (desc_in, set_desc_in) = create_signal(String::new());
+    let (html_in, set_html_in) = create_signal(String::new());
+    let (gh_in, set_gh_in) = create_signal(String::new());
+    let (live_in, set_live_in) = create_signal(String::new());
+
     let projects_res = create_resource(
-        move || (add_action.version().get(), delete_action.version().get()),
-        |_| async move { api::get_projects().await.unwrap_or_default() }
+        move || {
+            (
+                add_action.version().get(),
+                update_action.version().get(),
+                delete_action.version().get(),
+            )
+        },
+        |_| async move { api::get_projects().await.unwrap_or_default() },
     );
+
+    let reset_form = move || {
+        set_editing_id.set(None);
+        set_slug_in.set(String::new());
+        set_title_in.set(String::new());
+        set_desc_in.set(String::new());
+        set_html_in.set(String::new());
+        set_gh_in.set(String::new());
+        set_live_in.set(String::new());
+    };
+
+    let on_submit = move |ev: web_sys::SubmitEvent| {
+        ev.prevent_default();
+        let slug = slug_in.get();
+        let title = title_in.get();
+        let description = desc_in.get();
+        let content_html = html_in.get();
+        let github_url = {
+            let v = gh_in.get();
+            if v.trim().is_empty() { None } else { Some(v) }
+        };
+        let live_url = {
+            let v = live_in.get();
+            if v.trim().is_empty() { None } else { Some(v) }
+        };
+        if let Some(id) = editing_id.get() {
+            update_action.dispatch(api::UpdateProject {
+                id,
+                slug,
+                title,
+                description,
+                content_html,
+                github_url,
+                live_url,
+            });
+        } else {
+            add_action.dispatch(api::AddProject {
+                slug,
+                title,
+                description,
+                content_html,
+                github_url,
+                live_url,
+            });
+        }
+        reset_form();
+    };
 
     view! {
         <div class="animate-in fade-in">
             <h1 class="admin-page-title">"Projects Management"</h1>
-            
+
             <div class="admin-card glass-panel mb-6" style="margin-bottom: 2rem;">
-                <h2 class="admin-card-title">"Add Project"</h2>
-                <ActionForm action=add_action class="auth-form">
+                <h2 class="admin-card-title">
+                    {move || if editing_id.get().is_some() { "Edit Project" } else { "Add Project" }}
+                </h2>
+                <form on:submit=on_submit class="auth-form">
                     <div class="form-group" style="margin-bottom: 1rem;">
                         <label class="form-label">"Slug"</label>
-                        <input type="text" name="slug" class="form-input" required=true/>
+                        <input type="text" class="form-input" required=true prop:value=slug_in on:input=move |ev| set_slug_in.set(event_target_value(&ev))/>
                     </div>
                     <div class="form-group" style="margin-bottom: 1rem;">
                         <label class="form-label">"Title"</label>
-                        <input type="text" name="title" class="form-input" required=true/>
+                        <input type="text" class="form-input" required=true prop:value=title_in on:input=move |ev| set_title_in.set(event_target_value(&ev))/>
                     </div>
                     <div class="form-group" style="margin-bottom: 1rem;">
                         <label class="form-label">"Description"</label>
-                        <textarea name="description" class="form-input" required=true></textarea>
+                        <textarea class="form-input" required=true prop:value=desc_in on:input=move |ev| set_desc_in.set(event_target_value(&ev))></textarea>
                     </div>
                     <div class="form-group" style="margin-bottom: 1rem;">
                         <label class="form-label">"Content HTML"</label>
-                        <textarea name="content_html" class="form-input" required=true></textarea>
+                        <textarea class="form-input" rows="5" required=true prop:value=html_in on:input=move |ev| set_html_in.set(event_target_value(&ev))></textarea>
                     </div>
                     <div class="form-group" style="margin-bottom: 1rem;">
                         <label class="form-label">"GitHub URL"</label>
-                        <input type="text" name="github_url" class="form-input"/>
+                        <input type="text" class="form-input" prop:value=gh_in on:input=move |ev| set_gh_in.set(event_target_value(&ev))/>
                     </div>
                     <div class="form-group" style="margin-bottom: 1rem;">
                         <label class="form-label">"Live URL"</label>
-                        <input type="text" name="live_url" class="form-input"/>
+                        <input type="text" class="form-input" prop:value=live_in on:input=move |ev| set_live_in.set(event_target_value(&ev))/>
                     </div>
-                    <button type="submit" class="glass-button btn-primary">"Add Project"</button>
-                </ActionForm>
+                    <div style="display: flex; gap: 0.5rem;">
+                        <button type="submit" class="glass-button btn-primary">
+                            {move || if editing_id.get().is_some() { "Update Project" } else { "Add Project" }}
+                        </button>
+                        {move || editing_id.get().is_some().then(|| view! {
+                            <button type="button" class="btn btn-secondary" on:click=move |_| reset_form()>"Cancel"</button>
+                        })}
+                    </div>
+                </form>
             </div>
-            
+
             <div class="admin-card glass-panel mb-6" style="margin-bottom: 2rem;">
                 <h2 class="admin-card-title">"Existing Projects"</h2>
                 <div class="table-responsive">
@@ -205,11 +414,31 @@ pub fn AdminProjects() -> impl IntoView {
                             {move || projects_res.get().map(|items| {
                                 items.into_iter().map(|item| {
                                     let id = item.id.to_string();
+                                    let eid = id.clone();
+                                    let eslug = item.slug.clone();
+                                    let etitle = item.title.clone();
+                                    let edesc = item.description.clone();
+                                    let ehtml = item.content_html.clone();
+                                    let egh = item.github_url.clone().unwrap_or_default();
+                                    let elive = item.live_url.clone().unwrap_or_default();
                                     view! {
                                         <tr class="table-row">
                                             <td class="table-td">{item.title}</td>
-                                            <td class="table-td">{item.slug}</td>
-                                            <td class="table-td">
+                                            <td class="table-td font-mono">{item.slug}</td>
+                                            <td class="table-td" style="display: flex; gap: 0.75rem; align-items: center;">
+                                                <button
+                                                    type="button"
+                                                    class="text-link"
+                                                    on:click=move |_| {
+                                                        set_editing_id.set(Some(eid.clone()));
+                                                        set_slug_in.set(eslug.clone());
+                                                        set_title_in.set(etitle.clone());
+                                                        set_desc_in.set(edesc.clone());
+                                                        set_html_in.set(ehtml.clone());
+                                                        set_gh_in.set(egh.clone());
+                                                        set_live_in.set(elive.clone());
+                                                    }
+                                                >"Edit"</button>
                                                 <ActionForm action=delete_action>
                                                     <input type="hidden" name="id" value=id/>
                                                     <button type="submit" class="text-link" style="color: #ff5555;">"Delete"</button>
@@ -241,6 +470,7 @@ pub fn AdminArticles() -> impl IntoView {
     let (title_input, set_title_input) = create_signal(String::new());
     let (slug_input, set_slug_input) = create_signal(String::new());
     let (desc_input, set_desc_input) = create_signal(String::new());
+    let (tags_input, set_tags_input) = create_signal(String::new());
     let (body_md, set_body_md) = create_signal(String::from("## Introduction\n\nWrite your article in **Markdown**.\n\n```rust\nfn main() {\n    println!(\"Hello, world!\");\n}\n```\n"));
     let (is_published, set_is_published) = create_signal(true);
     let (editor_tab, set_editor_tab) = create_signal("split".to_string());
@@ -361,10 +591,10 @@ pub fn AdminArticles() -> impl IntoView {
                     let body = body_md.get();
                     let published = is_published.get();
                     if let Some(id) = editing_id.get() {
-                        update_action.dispatch(api::UpdateArticle { id, slug, title, description, body, published });
+                        update_action.dispatch(api::UpdateArticle { id, slug, title, description, body, published, tags });
                         set_editing_id.set(None);
                     } else {
-                        add_action.dispatch(api::AddArticle { slug, title, description, body, published });
+                        add_action.dispatch(api::AddArticle { slug, title, description, body, published, tags });
                     }
                 }>
                     <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; margin-bottom: 1rem;">
@@ -394,6 +624,10 @@ pub fn AdminArticles() -> impl IntoView {
                         <input type="text" name="description" class="form-input" required=true
                             prop:value=desc_input
                             on:input=move |ev| set_desc_input.set(event_target_value(&ev))/>
+                    </div>
+                    <div class="form-group" style="margin-bottom: 1rem;">
+                        <label class="form-label">"Tags (comma-separated, stored as RON)"</label>
+                        <input type="text" name="tags" class="form-input" placeholder="rust, systems, distributed" prop:value=tags_input on:input=move |ev| set_tags_input.set(event_target_value(&ev))/>
                     </div>
 
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem; flex-wrap: wrap; gap: 0.5rem;">
@@ -460,6 +694,7 @@ pub fn AdminArticles() -> impl IntoView {
                                     set_title_input.set(String::new());
                                     set_slug_input.set(String::new());
                                     set_desc_input.set(String::new());
+                                    set_tags_input.set(String::new());
                                     set_body_md.set(String::new());
                                 }>"Cancel Edit"</button>
                             })}
@@ -497,6 +732,7 @@ pub fn AdminArticles() -> impl IntoView {
                                     let edit_title = item.title.clone();
                                     let edit_slug = item.slug.clone();
                                     let edit_desc = item.description.clone().unwrap_or_default();
+                                    let edit_tags = item.tags.join(", ");
                                     let edit_body = item.body.clone();
                                     let edit_pub = item.published;
                                     let toggle_id = id.clone();
@@ -532,6 +768,7 @@ pub fn AdminArticles() -> impl IntoView {
                                                         set_title_input.set(edit_title.clone());
                                                         set_slug_input.set(edit_slug.clone());
                                                         set_desc_input.set(edit_desc.clone());
+                                                        set_tags_input.set(edit_tags.clone());
                                                         set_body_md.set(edit_body.clone());
                                                         set_is_published.set(edit_pub);
                                                     }
@@ -556,36 +793,89 @@ pub fn AdminArticles() -> impl IntoView {
 #[component]
 pub fn AdminBooks() -> impl IntoView {
     let add_action = create_server_action::<api::AddBook>();
+    let update_action = create_server_action::<api::UpdateBook>();
     let delete_action = create_server_action::<api::DeleteBook>();
 
+    let (editing_id, set_editing_id) = create_signal(Option::<String>::None);
+    let (slug_in, set_slug_in) = create_signal(String::new());
+    let (title_in, set_title_in) = create_signal(String::new());
+    let (desc_in, set_desc_in) = create_signal(String::new());
+
     let books_res = create_resource(
-        move || (add_action.version().get(), delete_action.version().get()),
-        |_| async move { api::get_books().await.unwrap_or_default() }
+        move || {
+            (
+                add_action.version().get(),
+                update_action.version().get(),
+                delete_action.version().get(),
+            )
+        },
+        |_| async move { api::get_books().await.unwrap_or_default() },
     );
+
+    let reset_form = move || {
+        set_editing_id.set(None);
+        set_slug_in.set(String::new());
+        set_title_in.set(String::new());
+        set_desc_in.set(String::new());
+    };
+
+    let on_submit = move |ev: web_sys::SubmitEvent| {
+        ev.prevent_default();
+        let slug = slug_in.get();
+        let title = title_in.get();
+        let description = {
+            let v = desc_in.get();
+            if v.trim().is_empty() { None } else { Some(v) }
+        };
+        if let Some(id) = editing_id.get() {
+            update_action.dispatch(api::UpdateBook {
+                id,
+                slug,
+                title,
+                description,
+            });
+        } else {
+            add_action.dispatch(api::AddBook {
+                slug,
+                title,
+                description,
+            });
+        }
+        reset_form();
+    };
 
     view! {
         <div class="animate-in fade-in">
             <h1 class="admin-page-title">"Books Management"</h1>
-            
+
             <div class="admin-card glass-panel mb-6" style="margin-bottom: 2rem;">
-                <h2 class="admin-card-title">"Add Book"</h2>
-                <ActionForm action=add_action class="auth-form">
+                <h2 class="admin-card-title">
+                    {move || if editing_id.get().is_some() { "Edit Book" } else { "Add Book" }}
+                </h2>
+                <form on:submit=on_submit class="auth-form">
                     <div class="form-group" style="margin-bottom: 1rem;">
                         <label class="form-label">"Slug"</label>
-                        <input type="text" name="slug" class="form-input" required=true/>
+                        <input type="text" class="form-input" required=true prop:value=slug_in on:input=move |ev| set_slug_in.set(event_target_value(&ev))/>
                     </div>
                     <div class="form-group" style="margin-bottom: 1rem;">
                         <label class="form-label">"Title"</label>
-                        <input type="text" name="title" class="form-input" required=true/>
+                        <input type="text" class="form-input" required=true prop:value=title_in on:input=move |ev| set_title_in.set(event_target_value(&ev))/>
                     </div>
                     <div class="form-group" style="margin-bottom: 1rem;">
                         <label class="form-label">"Description"</label>
-                        <textarea name="description" class="form-input"></textarea>
+                        <textarea class="form-input" prop:value=desc_in on:input=move |ev| set_desc_in.set(event_target_value(&ev))></textarea>
                     </div>
-                    <button type="submit" class="glass-button btn-primary">"Add Book"</button>
-                </ActionForm>
+                    <div style="display: flex; gap: 0.5rem;">
+                        <button type="submit" class="glass-button btn-primary">
+                            {move || if editing_id.get().is_some() { "Update Book" } else { "Add Book" }}
+                        </button>
+                        {move || editing_id.get().is_some().then(|| view! {
+                            <button type="button" class="btn btn-secondary" on:click=move |_| reset_form()>"Cancel"</button>
+                        })}
+                    </div>
+                </form>
             </div>
-            
+
             <div class="admin-card glass-panel mb-6" style="margin-bottom: 2rem;">
                 <h2 class="admin-card-title">"Existing Books"</h2>
                 <div class="table-responsive">
@@ -599,11 +889,25 @@ pub fn AdminBooks() -> impl IntoView {
                             {move || books_res.get().map(|items| {
                                 items.into_iter().map(|item| {
                                     let id = item.id.to_string();
+                                    let eid = id.clone();
+                                    let eslug = item.slug.clone();
+                                    let etitle = item.title.clone();
+                                    let edesc = item.description.clone().unwrap_or_default();
                                     view! {
                                         <tr class="table-row">
                                             <td class="table-td">{item.title}</td>
-                                            <td class="table-td">{item.slug}</td>
-                                            <td class="table-td">
+                                            <td class="table-td font-mono">{item.slug}</td>
+                                            <td class="table-td" style="display: flex; gap: 0.75rem; align-items: center;">
+                                                <button
+                                                    type="button"
+                                                    class="text-link"
+                                                    on:click=move |_| {
+                                                        set_editing_id.set(Some(eid.clone()));
+                                                        set_slug_in.set(eslug.clone());
+                                                        set_title_in.set(etitle.clone());
+                                                        set_desc_in.set(edesc.clone());
+                                                    }
+                                                >"Edit"</button>
                                                 <ActionForm action=delete_action>
                                                     <input type="hidden" name="id" value=id/>
                                                     <button type="submit" class="text-link" style="color: #ff5555;">"Delete"</button>
@@ -625,11 +929,20 @@ pub fn AdminBooks() -> impl IntoView {
 #[component]
 pub fn AdminMessages() -> impl IntoView {
     let (messages_version, set_messages_version) = create_signal(0u32);
+    let (unread_only, set_unread_only) = create_signal(false);
     let messages_res = create_resource(
         move || messages_version.get(),
         |_| async move { api::get_contact_messages().await.unwrap_or_default() },
     );
-    let sub_count_res = create_resource(|| (), |_| async move { api::get_newsletter_subscriber_count().await.unwrap_or(0) });
+    let (subs_version, set_subs_version) = create_signal(0u32);
+    let sub_count_res = create_resource(
+        move || subs_version.get(),
+        |_| async move { api::get_newsletter_subscriber_count().await.unwrap_or(0) },
+    );
+    let subs_res = create_resource(
+        move || subs_version.get(),
+        |_| async move { api::get_newsletter_subscribers().await.unwrap_or_default() },
+    );
     let campaign_action = create_server_action::<api::SendNewsletterCampaign>();
     let (comments_version, set_comments_version) = create_signal(0u32);
     let comments_res = create_resource(
@@ -667,7 +980,13 @@ pub fn AdminMessages() -> impl IntoView {
                 })}
             </div>
 
-            <p class="text-muted" style="margin-bottom: 1rem;">"Incoming inquiries from the contact form."</p>
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; gap: 0.75rem;">
+                <p class="text-muted" style="margin: 0;">"Incoming inquiries from the contact form."</p>
+                <label style="display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; cursor: pointer;">
+                    <input type="checkbox" prop:checked=unread_only on:change=move |ev| set_unread_only.set(event_target_checked(&ev))/>
+                    <span>"Show unread only"</span>
+                </label>
+            </div>
 
             <div class="admin-card glass-panel">
                 <div class="table-responsive">
@@ -682,6 +1001,12 @@ pub fn AdminMessages() -> impl IntoView {
                         </tr>
                         <Suspense fallback=move || view! { <tr><td colspan="6">"Loading messages..."</td></tr> }>
                             {move || messages_res.get().map(|items| {
+                                let only_unread = unread_only.get();
+                                let items: Vec<_> = if only_unread {
+                                    items.into_iter().filter(|m| !m.is_read).collect()
+                                } else {
+                                    items
+                                };
                                 if items.is_empty() {
                                     view! { <tr><td colspan="6" class="text-muted" style="padding: 1.5rem; text-align: center;">"No messages received yet."</td></tr> }.into_view()
                                 } else {
@@ -821,7 +1146,52 @@ pub fn AdminMessages() -> impl IntoView {
                     </table>
                 </div>
             </div>
+
+            <h2 class="admin-card-title" style="margin-top: 2.5rem; margin-bottom: 1rem;">"Active Newsletter Subscribers"</h2>
+            <div class="admin-card glass-panel">
+                <div class="table-responsive">
+                    <table class="admin-table">
+                        <tr class="table-header-row">
+                            <th class="table-th">"Subscribed"</th>
+                            <th class="table-th">"Email"</th>
+                            <th class="table-th">"Actions"</th>
+                        </tr>
+                        <Suspense fallback=move || view! { <tr><td colspan="3">"Loading subscribers..."</td></tr> }>
+                            {move || subs_res.get().map(|items| {
+                                if items.is_empty() {
+                                    view! { <tr><td colspan="3" class="text-muted" style="padding: 1.5rem; text-align: center;">"No active subscribers yet."</td></tr> }.into_view()
+                                } else {
+                                    items.into_iter().map(|sub| {
+                                        let email_rm = sub.email.clone();
+                                        view! {
+                                            <tr class="table-row">
+                                                <td class="table-td text-muted font-mono" style="white-space: nowrap; font-size: 0.85rem;">
+                                                    {sub.subscribed_at.format("%b %d, %Y").to_string()}
+                                                </td>
+                                                <td class="table-td font-mono">{sub.email}</td>
+                                                <td class="table-td">
+                                                    <button
+                                                        type="button"
+                                                        class="glass-button btn-sm"
+                                                        on:click=move |_| {
+                                                            let em = email_rm.clone();
+                                                            spawn_local(async move {
+                                                                if api::remove_newsletter_subscriber(em).await.is_ok() {
+                                                                    set_subs_version.update(|v| *v += 1);
+                                                                }
+                                                            });
+                                                        }
+                                                    >"Unsubscribe"</button>
+                                                </td>
+                                            </tr>
+                                        }
+                                    }).collect_view()
+                                }
+                            })}
+                        </Suspense>
+                    </table>
+                </div>
+            </div>
         </div>
     }
 }
-
