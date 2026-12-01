@@ -499,14 +499,29 @@ pub fn AdminArticles() -> impl IntoView {
                                     let edit_desc = item.description.clone().unwrap_or_default();
                                     let edit_body = item.body.clone();
                                     let edit_pub = item.published;
+                                    let toggle_id = id.clone();
                                     view! {
                                         <tr class="table-row">
                                             <td class="table-td">{item.title}</td>
                                             <td class="table-td">{item.slug}</td>
                                             <td class="table-td">
-                                                <span class=if item.published { "status-badge success" } else { "status-badge warning" }>
+                                                <button
+                                                    type="button"
+                                                    class=if item.published { "status-badge success" } else { "status-badge warning" }
+                                                    style="cursor: pointer; border: none;"
+                                                    title="Click to toggle published state"
+                                                    on:click=move |_| {
+                                                        let tid = toggle_id.clone();
+                                                        let next_pub = !edit_pub;
+                                                        spawn_local(async move {
+                                                            if api::toggle_article_published(tid, next_pub).await.is_ok() {
+                                                                articles_res.refetch();
+                                                            }
+                                                        });
+                                                    }
+                                                >
                                                     {if item.published { "Published" } else { "Draft" }}
-                                                </span>
+                                                </button>
                                             </td>
                                             <td class="table-td" style="display: flex; gap: 0.75rem; align-items: center;">
                                                 <button
