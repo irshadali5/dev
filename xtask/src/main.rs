@@ -46,6 +46,16 @@ enum Commands {
         #[arg(long, default_value_t = 5)]
         keep: usize,
     },
+    /// Verify workspace config files, environment variables, and toolchain health
+    Doctor,
+    /// Safely restore a backup .tar.gz archive into a target directory
+    Restore {
+        /// Path to backup .tar.gz archive
+        archive: PathBuf,
+        /// Destination directory to extract into
+        #[arg(long, default_value = "restored")]
+        dest: PathBuf,
+    },
 }
 
 fn main() {
@@ -77,6 +87,8 @@ fn main() {
             run_setup(&domain, &user, target_dir.as_deref(), &bundle_dir, systemd)
         }
         Commands::Backup { out_dir, keep } => run_backup(&root, &out_dir, keep),
+        Commands::Doctor => run_doctor(&root),
+        Commands::Restore { archive, dest } => run_restore(&root, &archive, &dest),
     };
 
     if let Err(err) = res {
@@ -257,10 +269,13 @@ fn run_deploy(root: &Path, no_sync: bool, use_system_tar: bool) -> Result<(), St
     }
 
     let domain = env::var("DOMAIN").unwrap_or_else(|_| "irshadali.org".to_string());
-    let server_ip = env::var("IP_ADDRESSE").unwrap_or_else(|_| "20.198.120.162".to_string());
-    let ssh_user = env::var("USER").unwrap_or_else(|_| "irshad".to_string());
-    let ssh_key_raw =
-        env::var("KEY").unwrap_or_else(|_| "~/secure/queos-server_key.pem".to_string());
+    let server_ip = env::var("IP_ADDRESSE")
+        .or_else(|_| env::var("SERVER_IP"))
+        .map_err(|_| "IP_ADDRESSE (or SERVER_IP) must be set in .env or environment".to_string())?;
+    let ssh_user = env::var("USER").unwrap_or_else(|_| "ubuntu".to_string());
+    let ssh_key_raw = env::var("KEY")
+        .or_else(|_| env::var("SSH_KEY"))
+        .map_err(|_| "KEY (or SSH_KEY) must be set in .env or environment".to_string())?;
     let ssh_key = expand_tilde(&ssh_key_raw);
     let remote_dir = format!("~/deploy_{}", domain.replace('.', "_"));
 
@@ -278,7 +293,7 @@ fn run_deploy(root: &Path, no_sync: bool, use_system_tar: bool) -> Result<(), St
     let ssh_key_str = ssh_key.to_string_lossy().to_string();
     let base_ssh_args = [
         "-o",
-        "StrictHostKeyChecking=no",
+        "StrictHostKeyChecking=accept-new",
         "-o",
         "ConnectTimeout=10",
         "-i",
@@ -530,6 +545,127 @@ fn prune_old_backups(dir: &Path, keep: usize) -> Result<(), String> {
     Ok(())
 }
 
+
+fn run_doctor(root: &Path) -> Result<(), String> {
+    println!("Running workspace health diagnostics...");
+    let mut issues = Vec::new();
+
+    for rel in [
+        "content/site_config.ron",
+        "content/home.ron",
+        "content/uses.ron",
+        "content/resume.ron",
+        ".env.example",
+    ] {
+        let p = root.join(rel);
+        if !p.is_file() {
+            issues.push(format!("Missing required file: {rel}"));
+        } else {
+            println!("  [OK] {rel}");
+        }
+    }
+
+    let books_dir = root.join("content/books");
+    if books_dir.is_dir() {
+        let mut book_count = 0usize;
+        if let Ok(entries) = fs::read_dir(&books_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    if path.join("book.ron").is_file() {
+                        book_count += 1;
+                    } else {
+                        issues.push(format!("Book directory missing book.ron: {}", path.display()));
+                    }
+                }
+            }
+        }
+        println!("  [OK] Found {book_count} book manifest(s) in content/books/");
+    }
+
+    for tool in ["cargo", "rustc"] {
+        match Command::new(tool).arg("--version").output() {
+            Ok(out) if out.status.success() => {
+                let ver = String::from_utf8_lossy(&out.stdout);
+                println!("  [OK] {tool}: {}", ver.trim());
+            }
+            _ => issues.push(format!("Toolchain binary not found: {tool}")),
+        }
+    }
+
+    if issues.is_empty() {
+        println!("Doctor check passed with 0 issues.");
+        Ok(())
+    } else {
+        for issue in &issues {
+            eprintln!("  [ISSUE] {issue}");
+        }
+        Err(format!("Doctor found {} issue(s)", issues.len()))
+    }
+}
+
+fn validate_relative_archive_path(entry_path: &str) -> Result<PathBuf, String> {
+    use std::path::Component;
+    let p = Path::new(entry_path);
+    let mut clean = PathBuf::new();
+    for comp in p.components() {
+        match comp {
+            Component::Normal(part) => clean.push(part),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(format!("Unsafe archive entry path rejected: {entry_path}"));
+            }
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        return Err(format!("Empty archive entry path: {entry_path}"));
+    }
+    Ok(clean)
+}
+
+fn run_restore(root: &Path, archive: &Path, dest: &Path) -> Result<(), String> {
+    let archive_path = if archive.is_absolute() {
+        archive.to_path_buf()
+    } else {
+        root.join(archive)
+    };
+    if !archive_path.is_file() {
+        return Err(format!("Archive not found: {}", archive_path.display()));
+    }
+
+    // Validate archive entries via `tar -tzf` before extracting to prevent path traversal.
+    let list_out = Command::new("tar")
+        .args(["-tzf"])
+        .arg(&archive_path)
+        .output()
+        .map_err(|e| format!("failed to inspect archive: {e}"))?;
+    if !list_out.status.success() {
+        return Err("Archive inspection failed (corrupt or unreadable tar.gz)".to_string());
+    }
+    let listing = String::from_utf8_lossy(&list_out.stdout);
+    for line in listing.lines().filter(|l| !l.trim().is_empty()) {
+        validate_relative_archive_path(line.trim())?;
+    }
+
+    let dest_dir = if dest.is_absolute() {
+        dest.to_path_buf()
+    } else {
+        root.join(dest)
+    };
+    fs::create_dir_all(&dest_dir).map_err(|e| format!("create {}: {e}", dest_dir.display()))?;
+
+    let mut extract_cmd = Command::new("tar");
+    extract_cmd
+        .args(["-xzf"])
+        .arg(&archive_path)
+        .arg("-C")
+        .arg(&dest_dir);
+    run_cmd(extract_cmd, "tar restore extract")?;
+
+    println!("Safely restored archive to {}", dest_dir.display());
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -563,5 +699,12 @@ mod tests {
         let remaining: Vec<_> = fs::read_dir(&dir).unwrap().flatten().collect();
         assert_eq!(remaining.len(), 2);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_validate_relative_archive_path() {
+        assert!(validate_relative_archive_path("content/site_config.ron").is_ok());
+        assert!(validate_relative_archive_path("../etc/passwd").is_err());
+        assert!(validate_relative_archive_path("/abs/path").is_err());
     }
 }
