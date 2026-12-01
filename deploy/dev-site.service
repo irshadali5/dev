@@ -6,15 +6,22 @@ After=network.target
 Type=simple
 User=irshad
 WorkingDirectory=/var/www/irshadali.org
+EnvironmentFile=-/var/www/irshadali.org/.env
 ExecStart=/var/www/irshadali.org/server
 Restart=always
 RestartSec=5
 Environment=LEPTOS_SITE_ROOT=/var/www/irshadali.org/site
 Environment=LEPTOS_SITE_ADDR=127.0.0.1:3000
 Environment=LEPTOS_ENV=PROD
-Environment=DATABASE_URL=data/dev_site.stoolap
 Environment=STOOLAP_DB_PATH=data/dev_site.stoolap
 Environment=RUST_LOG=info
+
+# Systemd sandboxing & privilege hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/www/irshadali.org/data /var/www/irshadali.org/content
 
 [Install]
 WantedBy=multi-user.target
