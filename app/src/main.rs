@@ -197,6 +197,8 @@ async fn main() {
         .route("/api/v1/search", axum::routing::get(server::api_v1_search_handler))
         .route("/api/v1/stats", axum::routing::get(server::api_v1_stats_handler))
         .route("/api/v1/uses", axum::routing::get(server::api_v1_uses_handler))
+        .route("/api/v1/theme", axum::routing::get(server::api_v1_theme_handler))
+        .route("/api/theme.css", axum::routing::get(server::theme_css_handler))
         .route(
             "/api/v1/openapi.json",
             axum::routing::get(server::api_v1_openapi_handler),
