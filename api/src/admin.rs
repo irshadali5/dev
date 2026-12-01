@@ -3,6 +3,14 @@ use domain::models::Article;
 #[cfg(feature = "ssr")]
 use crate::auth::verify_admin;
 
+#[cfg(feature = "ssr")]
+async fn invalidate_and_reindex(conn: database::DatabaseConnection) {
+    shared::MemoryCache::invalidate_all();
+    if let Some(ss) = use_context::<search::SearchService>() {
+        let _ = ss.index_articles(conn).await;
+    }
+}
+
 #[server(AddTimelineItem, "/api")]
 pub async fn add_timeline_item(item_type: String, title: String, organization: String, period: String, description: String, order_index: i32) -> Result<(), ServerFnError> {
     #[cfg(feature = "ssr")]
@@ -83,9 +91,10 @@ pub async fn add_project(slug: String, title: String, description: String, conte
         verify_admin().await?;
         use database::repositories::ProjectRepository;
         let conn = expect_context::<database::DatabaseConnection>();
-        let repo = ProjectRepository::new(conn);
+        let repo = ProjectRepository::new(conn.clone());
         repo.add_project(&slug, &title, &description, &content_html, github_url, live_url)
             .await.map_err(|e| ServerFnError::new(e.to_string()))?;
+        invalidate_and_reindex(conn).await;
         Ok(())
     }
     #[cfg(not(feature = "ssr"))]
@@ -101,9 +110,10 @@ pub async fn delete_project(id: String) -> Result<(), ServerFnError> {
         verify_admin().await?;
         use database::repositories::ProjectRepository;
         let conn = expect_context::<database::DatabaseConnection>();
-        let repo = ProjectRepository::new(conn);
+        let repo = ProjectRepository::new(conn.clone());
         let uuid = uuid::Uuid::parse_str(&id).map_err(|e| ServerFnError::new(e.to_string()))?;
         repo.delete_project(uuid).await.map_err(|e| ServerFnError::new(e.to_string()))?;
+        invalidate_and_reindex(conn).await;
         Ok(())
     }
     #[cfg(not(feature = "ssr"))]
@@ -137,9 +147,7 @@ pub async fn add_article(slug: String, title: String, description: String, body:
         let html_body = markdown::MarkdownService::parse_to_html(&body);
         repo.add_article(&final_slug, &title, &description, &html_body, published, author_id)
             .await.map_err(|e| ServerFnError::new(e.to_string()))?;
-        if let Some(ss) = use_context::<search::SearchService>() {
-            let _ = ss.index_articles(conn).await;
-        }
+        invalidate_and_reindex(conn).await;
         Ok(())
     }
     #[cfg(not(feature = "ssr"))]
@@ -158,9 +166,7 @@ pub async fn delete_article(id: String) -> Result<(), ServerFnError> {
         let repo = ArticleRepository::new(conn.clone());
         let uuid = uuid::Uuid::parse_str(&id).map_err(|e| ServerFnError::new(e.to_string()))?;
         repo.delete_article(uuid).await.map_err(|e| ServerFnError::new(e.to_string()))?;
-        if let Some(ss) = use_context::<search::SearchService>() {
-            let _ = ss.index_articles(conn).await;
-        }
+        invalidate_and_reindex(conn).await;
         Ok(())
     }
     #[cfg(not(feature = "ssr"))]
@@ -176,10 +182,11 @@ pub async fn add_book(slug: String, title: String, description: Option<String>) 
         verify_admin().await?;
         use database::repositories::BookRepository;
         let conn = expect_context::<database::DatabaseConnection>();
-        let repo = BookRepository::new(conn);
+        let repo = BookRepository::new(conn.clone());
         let author_id = uuid::Uuid::nil();
         repo.add_book(&slug, &title, description, author_id)
             .await.map_err(|e| ServerFnError::new(e.to_string()))?;
+        invalidate_and_reindex(conn).await;
         Ok(())
     }
     #[cfg(not(feature = "ssr"))]
@@ -195,10 +202,11 @@ pub async fn update_project(id: String, slug: String, title: String, description
         verify_admin().await?;
         use database::repositories::ProjectRepository;
         let conn = expect_context::<database::DatabaseConnection>();
-        let repo = ProjectRepository::new(conn);
+        let repo = ProjectRepository::new(conn.clone());
         let uuid = uuid::Uuid::parse_str(&id).map_err(|e| ServerFnError::new(e.to_string()))?;
         repo.update_project(uuid, &slug, &title, &description, &content_html, github_url, live_url)
             .await.map_err(|e| ServerFnError::new(e.to_string()))?;
+        invalidate_and_reindex(conn).await;
         Ok(())
     }
     #[cfg(not(feature = "ssr"))]
@@ -237,9 +245,7 @@ pub async fn update_article(id: String, slug: String, title: String, description
         let html_body = markdown::MarkdownService::parse_to_html(&body);
         repo.update_article(uuid, &slug, &title, &description, &html_body, published)
             .await.map_err(|e| ServerFnError::new(e.to_string()))?;
-        if let Some(ss) = use_context::<search::SearchService>() {
-            let _ = ss.index_articles(conn).await;
-        }
+        invalidate_and_reindex(conn).await;
         Ok(())
     }
     #[cfg(not(feature = "ssr"))]
@@ -255,10 +261,11 @@ pub async fn update_book(id: String, slug: String, title: String, description: O
         verify_admin().await?;
         use database::repositories::BookRepository;
         let conn = expect_context::<database::DatabaseConnection>();
-        let repo = BookRepository::new(conn);
+        let repo = BookRepository::new(conn.clone());
         let uuid = uuid::Uuid::parse_str(&id).map_err(|e| ServerFnError::new(e.to_string()))?;
         repo.update_book(uuid, &slug, &title, description)
             .await.map_err(|e| ServerFnError::new(e.to_string()))?;
+        invalidate_and_reindex(conn).await;
         Ok(())
     }
     #[cfg(not(feature = "ssr"))]
@@ -274,9 +281,10 @@ pub async fn delete_book(id: String) -> Result<(), ServerFnError> {
         verify_admin().await?;
         use database::repositories::BookRepository;
         let conn = expect_context::<database::DatabaseConnection>();
-        let repo = BookRepository::new(conn);
+        let repo = BookRepository::new(conn.clone());
         let uuid = uuid::Uuid::parse_str(&id).map_err(|e| ServerFnError::new(e.to_string()))?;
         repo.delete_book(uuid).await.map_err(|e| ServerFnError::new(e.to_string()))?;
+        invalidate_and_reindex(conn).await;
         Ok(())
     }
     #[cfg(not(feature = "ssr"))]
@@ -384,3 +392,77 @@ pub async fn list_media() -> Result<Vec<String>, ServerFnError> {
     }
 }
 
+#[server(ClearCache, "/api")]
+pub async fn clear_cache() -> Result<(), ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        shared::MemoryCache::invalidate_all();
+        Ok(())
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        unreachable!()
+    }
+}
+
+#[server(GetSystemOverview, "/api")]
+pub async fn get_system_overview() -> Result<domain::models::SystemOverview, ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        use articles::service::ArticleService;
+        use database::repositories::{
+            AnalyticsRepository, CommentRepository, ContactRepository, NewsletterRepository,
+            PortfolioRepository,
+        };
+        use portfolio::service::PortfolioService;
+
+        let conn = expect_context::<database::DatabaseConnection>();
+        let analytics_repo = AnalyticsRepository::new(conn.clone());
+        let contact_repo = ContactRepository::new(conn.clone());
+        let comment_repo = CommentRepository::new(conn.clone());
+        let news_repo = NewsletterRepository::new(conn.clone());
+        let portfolio_repo = PortfolioRepository::new(conn.clone());
+        let article_service = ArticleService::new(conn.clone());
+        let project_service = PortfolioService::new(conn.clone());
+        let book_service = books::service::BookService::new(conn);
+
+        let total_views = analytics_repo.get_total_views().await.unwrap_or(0);
+        let unread_messages = contact_repo.get_unread_count().await.unwrap_or(0);
+        let pending_comments = comment_repo.get_pending_count().await.unwrap_or(0);
+        let subscribers = news_repo.get_subscribers().await.map(|s| s.len()).unwrap_or(0);
+        let articles_count = article_service.get_all_articles().await.map(|a| a.len()).unwrap_or(0);
+        let projects_count = project_service.get_all_projects().await.map(|p| p.len()).unwrap_or(0);
+        let mut book_slugs: Vec<String> = book_service
+            .get_reading_list()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|b| b.slug)
+            .collect();
+        if let Ok(fs_books) = book_service.list_books(std::path::Path::new("content/books")) {
+            for b in fs_books {
+                if !book_slugs.contains(&b.slug) {
+                    book_slugs.push(b.slug);
+                }
+            }
+        }
+        let skills_count = portfolio_repo.get_skills().await.map(|s| s.len()).unwrap_or(0);
+
+        Ok(domain::models::SystemOverview {
+            total_views,
+            unread_messages,
+            pending_comments,
+            subscribers,
+            articles_count,
+            projects_count,
+            books_count: book_slugs.len(),
+            skills_count,
+        })
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        unreachable!()
+    }
+}
