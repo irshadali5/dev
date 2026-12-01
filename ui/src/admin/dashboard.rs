@@ -507,7 +507,7 @@ pub fn AdminSettings() -> impl IntoView {
                             {
                                 Ok(summary) => {
                                     set_passkey_msg.set(Some(Ok(format!(
-                                        "Registered passkey "{}".",
+                                        "Registered passkey \"{}\".",
                                         summary.label
                                     ))));
                                     set_passkey_label.set(String::new());
