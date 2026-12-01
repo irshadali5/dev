@@ -285,8 +285,8 @@ pub fn App() -> impl IntoView {
                                     <span class="user">{move || profile().handle}</span><span class="at">"@"</span><span class="host">"dev"</span><span class="path">"~$"</span> <span class="cmd">"netstat -tulpn"</span>
                                 </div>
                                 <div class="terminal-output">
-                                    <a href=move || profile().github_url target="_blank" rel="noopener" class="terminal-link">"tcp 0 0 github.com:443 ESTABLISHED"</a>
-                                    <a href=move || profile().linkedin_url target="_blank" rel="noopener" class="terminal-link">"tcp 0 0 linkedin.com:443 ESTABLISHED"</a>
+                                    <a href=move || profile().github_url target="_blank" rel="noopener noreferrer" class="terminal-link">"tcp 0 0 github.com:443 ESTABLISHED"</a>
+                                    <a href=move || profile().linkedin_url target="_blank" rel="noopener noreferrer" class="terminal-link">"tcp 0 0 linkedin.com:443 ESTABLISHED"</a>
                                     <a href=move || format!("mailto:{}", profile().email) class="terminal-link">"tcp 0 0 smtp.mail:587 LISTENING"</a>
                                 </div>
                             </div>
