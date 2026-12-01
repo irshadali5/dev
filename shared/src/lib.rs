@@ -1,5 +1,6 @@
 use moka::sync::Cache;
 use serde::{de::DeserializeOwned, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -7,6 +8,8 @@ pub struct MemoryCache;
 
 static STRING_CACHE: OnceLock<Cache<String, String>> = OnceLock::new();
 static BINARY_CACHE: OnceLock<Cache<String, Vec<u8>>> = OnceLock::new();
+static CACHE_HITS: AtomicU64 = AtomicU64::new(0);
+static CACHE_MISSES: AtomicU64 = AtomicU64::new(0);
 
 impl MemoryCache {
     fn string_cache() -> &'static Cache<String, String> {
@@ -28,7 +31,13 @@ impl MemoryCache {
     }
 
     pub fn get(key: &str) -> Option<String> {
-        Self::string_cache().get(key)
+        let res = Self::string_cache().get(key);
+        if res.is_some() {
+            CACHE_HITS.fetch_add(1, Ordering::Relaxed);
+        } else {
+            CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
+        }
+        res
     }
 
     pub fn insert(key: String, value: String) {
@@ -37,7 +46,11 @@ impl MemoryCache {
 
     /// Fast, compact binary serialization using Postcard.
     pub fn get_postcard<T: DeserializeOwned>(key: &str) -> Option<T> {
-        let bytes = Self::binary_cache().get(key)?;
+        let Some(bytes) = Self::binary_cache().get(key) else {
+            CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
+            return None;
+        };
+        CACHE_HITS.fetch_add(1, Ordering::Relaxed);
         postcard::from_bytes(&bytes).ok()
     }
 
@@ -56,6 +69,14 @@ impl MemoryCache {
     pub fn invalidate_all() {
         Self::string_cache().invalidate_all();
         Self::binary_cache().invalidate_all();
+    }
+
+    /// Returns `(hits, misses)` recorded across string and postcard caches.
+    pub fn stats() -> (u64, u64) {
+        (
+            CACHE_HITS.load(Ordering::Relaxed),
+            CACHE_MISSES.load(Ordering::Relaxed),
+        )
     }
 }
 
