@@ -1015,12 +1015,12 @@ pub fn AdminBooks() -> impl IntoView {
                                 style="margin-bottom: 0.5rem; width: 100%;"
                                 on:click=move |_| {
                                     set_chapter_slug_in.set(String::new());
-                                    set_chapter_md_in.set("---
+                                    set_chapter_md_in.set(r#"---
 title: "New Chapter"
 ---
 
 # New Chapter
-".to_string());
+"#.to_string());
                                 }
                             >"+ New Chapter"</button>
                             <Suspense fallback=move || view! { <p class="text-muted text-sm">"Loading chapters..."</p> }>
