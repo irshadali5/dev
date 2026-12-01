@@ -6,6 +6,7 @@ pub fn ToolsPage() -> impl IntoView {
     let (concurrency, set_concurrency) = create_signal(64i32);
     let (avg_latency_ms, set_avg_latency_ms) = create_signal(5.0f64);
     let (sla_pct, set_sla_pct) = create_signal(99.95f64);
+    let (mb_per_sec, set_mb_per_sec) = create_signal(125.0f64);
 
     let format_duration = |secs: f64| -> String {
         if secs < 60.0 {
@@ -216,6 +217,64 @@ pub fn ToolsPage() -> impl IntoView {
                         <span style="display: block; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-tertiary);">"Yearly Budget (365d)"</span>
                         <span style="font-size: 1.35rem; font-weight: 700; color: var(--text-main); font-family: var(--font-mono);">
                             {move || format_duration(31_536_000.0 * (1.0 - sla_pct.get() / 100.0))}
+                        </span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="glass-panel" style="padding: 2rem; margin-top: 2.5rem; border-radius: var(--radius-lg);">
+                <div class="section-header" style="text-align: left; margin-bottom: 1.5rem;">
+                    <span class="section-label">"Data Volume & Network Sizing"</span>
+                    <h2 style="font-size: 1.25rem; font-weight: 700; color: var(--text-main); margin-bottom: 0.25rem;">
+                        "📡 Bandwidth & Storage Throughput Converter"
+                    </h2>
+                    <p style="font-size: 0.9rem; color: var(--text-secondary); margin: 0;">
+                        "Convert sustained ingestion or egress throughput (MB/s) into network link utilization and daily/monthly storage volume."
+                    </p>
+                </div>
+
+                <div style="margin-bottom: 1.5rem;">
+                    <label style="display: block; font-weight: 600; font-size: 0.85rem; margin-bottom: 0.5rem; color: var(--text-secondary);">
+                        "Sustained Throughput (MB/s): " <span style="color: var(--accent); font-weight: bold;">{move || format!("{:.1} MB/s", mb_per_sec.get())}</span>
+                    </label>
+                    <input
+                        type="range"
+                        min="1"
+                        max="2500"
+                        step="1"
+                        style="width: 100%;"
+                        prop:value=mb_per_sec
+                        on:input=move |ev| {
+                            if let Ok(val) = event_target_value(&ev).parse::<f64>() {
+                                set_mb_per_sec.set(val);
+                            }
+                        }
+                    />
+                </div>
+
+                <div style="background: rgba(139, 92, 246, 0.08); border: 1px solid rgba(139, 92, 246, 0.3); border-radius: var(--radius-md); padding: 1.5rem; display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; text-align: center;">
+                    <div>
+                        <span style="display: block; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-tertiary);">"Network Link"</span>
+                        <span style="font-size: 1.35rem; font-weight: 700; color: #8b5cf6; font-family: var(--font-mono);">
+                            {move || format!("{:.2} Gbps", mb_per_sec.get() * 8.0 / 1000.0)}
+                        </span>
+                    </div>
+                    <div>
+                        <span style="display: block; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-tertiary);">"Hourly Volume"</span>
+                        <span style="font-size: 1.35rem; font-weight: 700; color: var(--text-main); font-family: var(--font-mono);">
+                            {move || format!("{:.1} GB/hr", mb_per_sec.get() * 3.6)}
+                        </span>
+                    </div>
+                    <div>
+                        <span style="display: block; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-tertiary);">"Daily Volume"</span>
+                        <span style="font-size: 1.35rem; font-weight: 700; color: var(--text-main); font-family: var(--font-mono);">
+                            {move || format!("{:.2} TB/day", mb_per_sec.get() * 86.4 / 1000.0)}
+                        </span>
+                    </div>
+                    <div>
+                        <span style="display: block; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-tertiary);">"Monthly Volume (30d)"</span>
+                        <span style="font-size: 1.35rem; font-weight: 700; color: var(--text-main); font-family: var(--font-mono);">
+                            {move || format!("{:.1} TB/mo", mb_per_sec.get() * 86.4 * 30.0 / 1000.0)}
                         </span>
                     </div>
                 </div>
