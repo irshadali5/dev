@@ -1,7 +1,7 @@
 use chrono::{Duration, Utc};
 use database::repositories::UserRepository;
 use database::DatabaseConnection;
-use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
+use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
@@ -52,17 +52,17 @@ impl AuthService {
 
         let expiration = Utc::now()
             .checked_add_signed(Duration::days(7))
-            .expect("valid timestamp")
+            .ok_or(AuthError::InvalidCredentials)?
             .timestamp();
 
         let claims = Claims {
             sub: user.id,
             role: user.role,
-            exp: expiration as usize,
+            exp: expiration.max(0) as usize,
         };
 
         let token = encode(
-            &Header::default(),
+            &Header::new(Algorithm::HS256),
             &claims,
             &EncodingKey::from_secret(self.jwt_secret.as_bytes()),
         )?;
@@ -71,10 +71,11 @@ impl AuthService {
     }
 
     pub fn verify_token(&self, token: &str) -> Result<Claims, AuthError> {
+        let validation = Validation::new(Algorithm::HS256);
         let token_data = decode::<Claims>(
             token,
             &DecodingKey::from_secret(self.jwt_secret.as_bytes()),
-            &Validation::default(),
+            &validation,
         )?;
 
         Ok(token_data.claims)
