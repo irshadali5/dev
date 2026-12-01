@@ -44,9 +44,13 @@ pub async fn rebuild_search_index() -> Result<(), ServerFnError> {
         let search_service = expect_context::<search::SearchService>();
         let conn = expect_context::<database::DatabaseConnection>();
         search_service
-            .index_articles(conn)
+            .index_articles(conn.clone())
             .await
             .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let audit_repo = database::repositories::AuditRepository::new(conn);
+        let _ = audit_repo
+            .record_event("rebuild_search_index", "tantivy", "success")
+            .await;
         Ok(())
     }
     #[cfg(not(feature = "ssr"))]
