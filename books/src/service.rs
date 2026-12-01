@@ -140,25 +140,23 @@ mod tests {
 
     #[test]
     fn test_parse_chapter_markdown_with_frontmatter() {
-        let raw = "---
+        let raw = r#"---
 title: "Zero-Copy I/O"
 description: "io_uring deep dive"
 order: 4
 ---
 # Body
-Hello";
+Hello"#;
         let (meta, body) = parse_chapter_markdown(raw, "04-io.md").unwrap();
         assert_eq!(meta.title, "Zero-Copy I/O");
         assert_eq!(meta.description.as_deref(), Some("io_uring deep dive"));
         assert_eq!(meta.order, 4);
-        assert_eq!(body, "# Body
-Hello");
+        assert_eq!(body, "# Body\nHello");
     }
 
     #[test]
     fn test_parse_chapter_markdown_without_frontmatter() {
-        let raw = "# Plain Chapter
-Content here.";
+        let raw = "# Plain Chapter\nContent here.";
         let (meta, body) = parse_chapter_markdown(raw, "01-intro.md").unwrap();
         assert_eq!(meta.title, "01-intro");
         assert_eq!(meta.description, None);
