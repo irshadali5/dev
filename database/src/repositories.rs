@@ -1494,3 +1494,193 @@ mod tests {
         assert_eq!(logs[0].action, "login");
     }
 }
+
+
+pub struct PasskeyRepository {
+    conn: DatabaseConnection,
+}
+
+impl PasskeyRepository {
+    pub fn new(conn: DatabaseConnection) -> Self {
+        Self { conn }
+    }
+
+    fn parse_passkey_row(row: &stoolap::Row) -> DbResult<PasskeyRecord> {
+        let id_str: String = row.get(0)?;
+        let user_id_str: String = row.get(1)?;
+        let credential_id: String = row.get(2)?;
+        let passkey_json: String = row.get(3)?;
+        let label: String = row.get(4)?;
+        let created_str: String = row.get(5)?;
+        let last_used_opt: Option<String> = row.get(6).ok();
+        let last_used_at = last_used_opt
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| parse_dt(&s));
+
+        Ok(PasskeyRecord {
+            id: parse_uuid(&id_str),
+            user_id: parse_uuid(&user_id_str),
+            credential_id,
+            passkey_json,
+            label,
+            created_at: parse_dt(&created_str),
+            last_used_at,
+        })
+    }
+
+    pub async fn list_for_user(&self, user_id: Uuid) -> DbResult<Vec<PasskeyRecord>> {
+        let db = self.conn.inner();
+        let sql = format!(
+            "SELECT id, user_id, credential_id, passkey_json, label, created_at, last_used_at FROM webauthn_credentials WHERE user_id = '{}' ORDER BY created_at DESC",
+            user_id
+        );
+        let rows = db.query(&sql, ())?;
+        let mut out = Vec::new();
+        for row_res in rows {
+            let row = row_res?;
+            out.push(Self::parse_passkey_row(&row)?);
+        }
+        Ok(out)
+    }
+
+    pub async fn list_all(&self) -> DbResult<Vec<PasskeyRecord>> {
+        let db = self.conn.inner();
+        let rows = db.query(
+            "SELECT id, user_id, credential_id, passkey_json, label, created_at, last_used_at FROM webauthn_credentials ORDER BY created_at DESC",
+            (),
+        )?;
+        let mut out = Vec::new();
+        for row_res in rows {
+            let row = row_res?;
+            out.push(Self::parse_passkey_row(&row)?);
+        }
+        Ok(out)
+    }
+
+    pub async fn get_by_credential_id(&self, credential_id: &str) -> DbResult<Option<PasskeyRecord>> {
+        let db = self.conn.inner();
+        let sql = format!(
+            "SELECT id, user_id, credential_id, passkey_json, label, created_at, last_used_at FROM webauthn_credentials WHERE credential_id = '{}' LIMIT 1",
+            sql_escape(credential_id)
+        );
+        let mut rows = db.query(&sql, ())?;
+        if let Some(row_res) = rows.next() {
+            let row = row_res?;
+            return Ok(Some(Self::parse_passkey_row(&row)?));
+        }
+        Ok(None)
+    }
+
+    pub async fn insert_passkey(
+        &self,
+        user_id: Uuid,
+        credential_id: &str,
+        passkey_json: &str,
+        label: &str,
+    ) -> DbResult<PasskeyRecord> {
+        let db = self.conn.inner();
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let clean_label = if label.trim().is_empty() {
+            "Admin Passkey"
+        } else {
+            label.trim()
+        };
+        let sql = format!(
+            "INSERT INTO webauthn_credentials (id, user_id, credential_id, passkey_json, label, created_at, last_used_at) VALUES ('{}', '{}', '{}', '{}', '{}', '{}', '')",
+            id,
+            user_id,
+            sql_escape(credential_id),
+            sql_escape(passkey_json),
+            sql_escape(clean_label),
+            now_str
+        );
+        db.execute(&sql, ())?;
+        Ok(PasskeyRecord {
+            id,
+            user_id,
+            credential_id: credential_id.to_string(),
+            passkey_json: passkey_json.to_string(),
+            label: clean_label.to_string(),
+            created_at: now,
+            last_used_at: None,
+        })
+    }
+
+    pub async fn update_passkey_after_auth(
+        &self,
+        credential_id: &str,
+        passkey_json: &str,
+    ) -> DbResult<()> {
+        let db = self.conn.inner();
+        let now_str = Utc::now().to_rfc3339();
+        let sql = format!(
+            "UPDATE webauthn_credentials SET passkey_json = '{}', last_used_at = '{}' WHERE credential_id = '{}'",
+            sql_escape(passkey_json),
+            now_str,
+            sql_escape(credential_id)
+        );
+        db.execute(&sql, ())?;
+        Ok(())
+    }
+
+    pub async fn delete_for_user(&self, id: Uuid, user_id: Uuid) -> DbResult<()> {
+        let db = self.conn.inner();
+        let sql = format!(
+            "DELETE FROM webauthn_credentials WHERE id = '{}' AND user_id = '{}'",
+            id, user_id
+        );
+        db.execute(&sql, ())?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod passkey_repo_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_passkey_repository_crud() {
+        let conn = crate::get_in_memory_db().expect("in-memory db");
+        let repo = PasskeyRepository::new(conn);
+        let user_id = Uuid::new_v4();
+        let other_user = Uuid::new_v4();
+
+        let rec = repo
+            .insert_passkey(user_id, "cred-abc-123", r#"{"mock":true}"#, "MacBook Touch ID")
+            .await
+            .expect("insert passkey");
+        assert_eq!(rec.user_id, user_id);
+        assert_eq!(rec.label, "MacBook Touch ID");
+
+        let list = repo.list_for_user(user_id).await.expect("list");
+        assert_eq!(list.len(), 1);
+
+        let found = repo
+            .get_by_credential_id("cred-abc-123")
+            .await
+            .expect("lookup")
+            .expect("exists");
+        assert_eq!(found.id, rec.id);
+
+        repo.update_passkey_after_auth("cred-abc-123", r#"{"mock":true,"count":2}"#)
+            .await
+            .expect("update after auth");
+        let updated = repo
+            .get_by_credential_id("cred-abc-123")
+            .await
+            .expect("lookup")
+            .expect("exists");
+        assert!(updated.last_used_at.is_some());
+        assert!(updated.passkey_json.contains("count"));
+
+        // Scoped delete: wrong user must NOT delete it
+        repo.delete_for_user(rec.id, other_user).await.expect("noop delete");
+        assert_eq!(repo.list_for_user(user_id).await.expect("list").len(), 1);
+
+        // Correct user deletes it
+        repo.delete_for_user(rec.id, user_id).await.expect("delete");
+        assert!(repo.list_for_user(user_id).await.expect("list").is_empty());
+    }
+}
