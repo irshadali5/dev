@@ -185,6 +185,15 @@ fn init_schema(
             status TEXT NOT NULL,
             created_at TEXT NOT NULL
         )",
+        "CREATE TABLE IF NOT EXISTS webauthn_credentials (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            credential_id TEXT NOT NULL,
+            passkey_json TEXT NOT NULL,
+            label TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            last_used_at TEXT
+        )",
     ];
 
     for ddl in statements {
@@ -194,6 +203,8 @@ fn init_schema(
     // Best-effort secondary indexes on hot lookup columns (non-fatal across engine versions)
     let indexes = [
         "CREATE INDEX IF NOT EXISTS idx_articles_slug ON articles (slug)",
+        "CREATE INDEX IF NOT EXISTS idx_webauthn_user_id ON webauthn_credentials (user_id)",
+        "CREATE INDEX IF NOT EXISTS idx_webauthn_cred_id ON webauthn_credentials (credential_id)",
         "CREATE INDEX IF NOT EXISTS idx_page_views_slug ON page_views (slug)",
         "CREATE INDEX IF NOT EXISTS idx_article_likes_slug ON article_likes (slug)",
         "CREATE INDEX IF NOT EXISTS idx_article_comments_slug ON article_comments (article_slug)",
