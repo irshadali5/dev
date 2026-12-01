@@ -197,9 +197,20 @@ pub fn render_markdown_preview(md: &str) -> String {
     options.insert(Options::ENABLE_TASKLISTS);
     options.insert(Options::ENABLE_HEADING_ATTRIBUTES);
 
-    let parser = Parser::new_ext(md, options);
+    let mut coalesced = Vec::new();
+    for event in Parser::new_ext(md, options) {
+        match (coalesced.last_mut(), event) {
+            (Some(Event::Text(prev)), Event::Text(next)) => {
+                let mut combined = prev.to_string();
+                combined.push_str(&next);
+                *prev = CowStr::Boxed(combined.into_boxed_str());
+            }
+            (_, ev) => coalesced.push(ev),
+        }
+    }
+
     let mut events = Vec::new();
-    for event in parser {
+    for event in coalesced {
         if let Event::Text(ref text) = event {
             let s = text.as_ref();
             if let Some((marker, class_name, label)) =
