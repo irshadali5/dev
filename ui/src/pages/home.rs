@@ -161,7 +161,7 @@ pub fn FeaturedProjectsSection() -> impl IntoView {
                                             <A href=case_study_url class="btn btn-primary">
                                                 "Case Study &rarr;"
                                             </A>
-                                            {p.github_url.map(|url| view! { <a href=url target="_blank" class="project-link" style="font-size: 0.85rem;">"GitHub &nearr;"</a> })}
+                                            {p.github_url.map(|url| view! { <a href=url target="_blank" rel="noopener noreferrer" class="project-link" style="font-size: 0.85rem;">"GitHub &nearr;"</a> })}
                                         </div>
                                     </div>
                                 }
