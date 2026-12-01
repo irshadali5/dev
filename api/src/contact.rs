@@ -390,3 +390,44 @@ pub async fn delete_contact_message(id: String) -> Result<(), ServerFnError> {
         unreachable!()
     }
 }
+
+#[server(GetNewsletterSubscribers, "/api")]
+pub async fn get_newsletter_subscribers(
+) -> Result<Vec<domain::models::NewsletterSubscriber>, ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        use database::repositories::NewsletterRepository;
+        let conn = expect_context::<database::DatabaseConnection>();
+        let repo = NewsletterRepository::new(conn);
+        repo.get_subscribers()
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        unreachable!()
+    }
+}
+
+#[server(RemoveNewsletterSubscriber, "/api")]
+pub async fn remove_newsletter_subscriber(email: String) -> Result<(), ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        use database::repositories::NewsletterRepository;
+        let conn = expect_context::<database::DatabaseConnection>();
+        let repo = NewsletterRepository::new(conn.clone());
+        repo.unsubscribe(&email)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let audit = database::repositories::AuditRepository::new(conn);
+        let _ = audit.record_event("remove_subscriber", &email, "success").await;
+        Ok(())
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = email;
+        unreachable!()
+    }
+}
