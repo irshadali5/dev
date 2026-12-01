@@ -6,6 +6,76 @@ use markdown::MarkdownService;
 use std::fs;
 use std::path::Path;
 
+static FS_PROJECTS_CACHE: std::sync::OnceLock<moka::sync::Cache<&'static str, Vec<Project>>> =
+    std::sync::OnceLock::new();
+
+fn fs_projects_cache() -> &'static moka::sync::Cache<&'static str, Vec<Project>> {
+    FS_PROJECTS_CACHE.get_or_init(|| {
+        moka::sync::Cache::builder()
+            .time_to_live(std::time::Duration::from_secs(120))
+            .max_capacity(4)
+            .build()
+    })
+}
+
+pub fn invalidate_fs_projects_cache() {
+    fs_projects_cache().invalidate_all();
+}
+
+fn load_fs_projects() -> Vec<Project> {
+    if let Some(cached) = fs_projects_cache().get("all") {
+        return cached;
+    }
+
+    let mut out = Vec::new();
+    let possible_dirs = [
+        Path::new("content/projects"),
+        Path::new("../content/projects"),
+        Path::new("../../content/projects"),
+    ];
+    let Some(dir) = possible_dirs.iter().find(|p| p.exists()) else {
+        return out;
+    };
+
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) == Some("ron") {
+                if let Ok(ron_str) = fs::read_to_string(&path) {
+                    if let Ok(meta) = ron::from_str::<ProjectMetadata>(&ron_str) {
+                        let md_path = path.with_extension("md");
+                        let content_html = if md_path.exists() {
+                            let md_raw = fs::read_to_string(md_path).unwrap_or_default();
+                            MarkdownService::parse_to_html(&md_raw)
+                        } else {
+                            String::new()
+                        };
+
+                        out.push(Project {
+                            id: uuid::Uuid::new_v4(),
+                            slug: meta.slug,
+                            title: meta.title,
+                            description: meta.description,
+                            content_html,
+                            github_url: meta.github_url,
+                            live_url: meta.live_url,
+                            created_at: meta.created_at,
+                            updated_at: meta.created_at,
+                            tags: meta.tags,
+                            architecture: meta.architecture,
+                            benchmarks: meta.benchmarks,
+                            lessons_learned: meta.lessons_learned,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    fs_projects_cache().insert("all", out.clone());
+    out
+}
+
 pub struct PortfolioService {
     conn: DatabaseConnection,
 }
@@ -19,50 +89,9 @@ impl PortfolioService {
         let repo = ProjectRepository::new(self.conn.clone());
         let mut projects = repo.get_all_projects().await?;
         
-        // Discover local project markdown files in content/projects/ or ../content/projects/
-        let possible_dirs = [
-            Path::new("content/projects"),
-            Path::new("../content/projects"),
-            Path::new("../../content/projects"),
-        ];
-        let projects_dir = possible_dirs.iter().find(|p| p.exists());
-
-        if let Some(dir) = projects_dir {
-            if let Ok(entries) = fs::read_dir(dir) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.extension().and_then(|s| s.to_str()) == Some("ron") {
-                        if let Ok(ron_str) = fs::read_to_string(&path) {
-                            if let Ok(meta) = ron::from_str::<ProjectMetadata>(&ron_str) {
-                                if !projects.iter().any(|p| p.slug == meta.slug) {
-                                    let md_path = path.with_extension("md");
-                                    let content_html = if md_path.exists() {
-                                        let md_raw = fs::read_to_string(md_path).unwrap_or_default();
-                                        MarkdownService::parse_to_html(&md_raw)
-                                    } else {
-                                        String::new()
-                                    };
-
-                                    projects.push(Project {
-                                        id: uuid::Uuid::new_v4(),
-                                        slug: meta.slug,
-                                        title: meta.title,
-                                        description: meta.description,
-                                        content_html,
-                                        github_url: meta.github_url,
-                                        live_url: meta.live_url,
-                                        created_at: meta.created_at,
-                                        updated_at: meta.created_at,
-                                        tags: meta.tags,
-                                        architecture: meta.architecture,
-                                        benchmarks: meta.benchmarks,
-                                        lessons_learned: meta.lessons_learned,
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
+        for fs_proj in load_fs_projects() {
+            if !projects.iter().any(|p| p.slug == fs_proj.slug) {
+                projects.push(fs_proj);
             }
         }
 
