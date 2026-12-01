@@ -579,7 +579,7 @@ pub fn GithubActivityFeed() -> impl IntoView {
                                     <div class="glass-panel" style="padding: 1.25rem; border-radius: var(--radius-md); display: flex; flex-direction: column; justify-content: space-between;">
                                         <div>
                                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
-                                                <a href=ev.url target="_blank" rel="noopener" style="font-weight: 700; color: var(--accent); text-decoration: none; font-size: 0.95rem;">
+                                                <a href=ev.url target="_blank" rel="noopener noreferrer" style="font-weight: 700; color: var(--accent); text-decoration: none; font-size: 0.95rem;">
                                                     {ev.repo}
                                                 </a>
                                                 <span class="tag" style="font-size: 0.7rem; padding: 2px 6px;">{ev.event_type}</span>
