@@ -135,3 +135,74 @@ pub async fn delete_comment(id: String) -> Result<(), ServerFnError> {
         unreachable!()
     }
 }
+
+#[server(CreateAdminComment, "/api")]
+pub async fn create_admin_comment(
+    article_slug: String,
+    author_name: String,
+    author_email: String,
+    body: String,
+    approved: bool,
+) -> Result<domain::models::ArticleComment, ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        crate::auth::verify_admin().await?;
+        if article_slug.trim().is_empty() || author_name.trim().is_empty() || body.trim().is_empty() {
+            return Err(ServerFnError::new("Article slug, author name, and comment body are required."));
+        }
+        let conn = expect_context::<database::DatabaseConnection>();
+        let repo = database::repositories::CommentRepository::new(conn.clone());
+        let mut created = repo
+            .add_comment(
+                article_slug.trim(),
+                author_name.trim(),
+                author_email.trim(),
+                body.trim(),
+            )
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        if approved {
+            repo.approve_comment(&created.id)
+                .await
+                .map_err(|e| ServerFnError::new(e.to_string()))?;
+            created.approved = true;
+        }
+        let audit = database::repositories::AuditRepository::new(conn);
+        let _ = audit.record_event("create_comment", &created.article_slug, "success").await;
+        Ok(created)
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = (article_slug, author_name, author_email, body, approved);
+        unreachable!()
+    }
+}
+
+#[server(UpdateAdminComment, "/api")]
+pub async fn update_admin_comment(
+    id: String,
+    author_name: String,
+    body: String,
+    approved: bool,
+) -> Result<(), ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        crate::auth::verify_admin().await?;
+        if author_name.trim().is_empty() || body.trim().is_empty() {
+            return Err(ServerFnError::new("Author name and comment body cannot be empty."));
+        }
+        let conn = expect_context::<database::DatabaseConnection>();
+        let repo = database::repositories::CommentRepository::new(conn.clone());
+        repo.update_comment(&id, author_name.trim(), body.trim(), approved)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let audit = database::repositories::AuditRepository::new(conn);
+        let _ = audit.record_event("update_comment", &id, "success").await;
+        Ok(())
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = (id, author_name, body, approved);
+        unreachable!()
+    }
+}
