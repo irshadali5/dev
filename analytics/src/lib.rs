@@ -50,4 +50,17 @@ impl AnalyticsService {
             .await
             .map_err(|e| AnalyticsError::Database(e.to_string()))
     }
+
+    /// Gets per-slug page views ordered from highest to lowest.
+    pub async fn get_all_page_views(&self) -> Result<Vec<PageView>, AnalyticsError> {
+        self.repo
+            .get_all_page_views()
+            .await
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|(slug, view_count)| PageView { slug, view_count })
+                    .collect()
+            })
+            .map_err(|e| AnalyticsError::Database(e.to_string()))
+    }
 }
