@@ -431,3 +431,103 @@ pub async fn remove_newsletter_subscriber(email: String) -> Result<(), ServerFnE
         unreachable!()
     }
 }
+
+#[server(GetAllNewsletterSubscribers, "/api")]
+pub async fn get_all_newsletter_subscribers(
+) -> Result<Vec<domain::models::NewsletterSubscriber>, ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        crate::auth::verify_admin().await?;
+        let conn = expect_context::<database::DatabaseConnection>();
+        let repo = database::repositories::NewsletterRepository::new(conn);
+        repo.get_all_subscribers()
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        unreachable!()
+    }
+}
+
+#[server(AdminCreateSubscriber, "/api")]
+pub async fn admin_create_subscriber(
+    email: String,
+) -> Result<domain::models::NewsletterSubscriber, ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        crate::auth::verify_admin().await?;
+        let clean = email.trim().to_lowercase();
+        if clean.is_empty() || !clean.contains('@') {
+            return Err(ServerFnError::new("Please enter a valid email address."));
+        }
+        let conn = expect_context::<database::DatabaseConnection>();
+        let repo = database::repositories::NewsletterRepository::new(conn.clone());
+        let sub = repo
+            .subscribe(&clean)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let audit = database::repositories::AuditRepository::new(conn);
+        let _ = audit.record_event("create_subscriber", &clean, "success").await;
+        Ok(sub)
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = email;
+        unreachable!()
+    }
+}
+
+#[server(AdminUpdateSubscriber, "/api")]
+pub async fn admin_update_subscriber(
+    id: String,
+    email: String,
+    is_active: bool,
+) -> Result<(), ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        crate::auth::verify_admin().await?;
+        let uid = uuid::Uuid::parse_str(id.trim())
+            .map_err(|_| ServerFnError::new("Invalid subscriber ID."))?;
+        let clean = email.trim().to_lowercase();
+        if clean.is_empty() || !clean.contains('@') {
+            return Err(ServerFnError::new("Please enter a valid email address."));
+        }
+        let conn = expect_context::<database::DatabaseConnection>();
+        let repo = database::repositories::NewsletterRepository::new(conn.clone());
+        repo.update_subscriber(uid, &clean, is_active)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let audit = database::repositories::AuditRepository::new(conn);
+        let _ = audit.record_event("update_subscriber", &clean, "success").await;
+        Ok(())
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = (id, email, is_active);
+        unreachable!()
+    }
+}
+
+#[server(AdminDeleteSubscriber, "/api")]
+pub async fn admin_delete_subscriber(id: String) -> Result<(), ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        crate::auth::verify_admin().await?;
+        let uid = uuid::Uuid::parse_str(id.trim())
+            .map_err(|_| ServerFnError::new("Invalid subscriber ID."))?;
+        let conn = expect_context::<database::DatabaseConnection>();
+        let repo = database::repositories::NewsletterRepository::new(conn.clone());
+        repo.delete_subscriber_by_id(uid)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let audit = database::repositories::AuditRepository::new(conn);
+        let _ = audit.record_event("delete_subscriber", &id, "success").await;
+        Ok(())
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = id;
+        unreachable!()
+    }
+}
