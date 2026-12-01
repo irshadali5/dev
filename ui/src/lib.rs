@@ -212,6 +212,7 @@ pub fn App() -> impl IntoView {
                     <Route path="career" view=ExperiencePage/>
                     <Route path="credentials" view=ExperiencePage/>
                     <Route path="search" view=SearchPage/>
+                    <Route path="bookmarks" view=BookmarksPage/>
                     <Route path="projects" view=ProjectsPage/>
                     <Route path="projects/:slug" view=ProjectDetailPage/>
                     <Route path="books" view=BooksPage/>
@@ -278,6 +279,7 @@ pub fn App() -> impl IntoView {
                                     <A href="/uses" class="terminal-link">"-rw-r--r--  uses.md"</A>
                                     <A href="/about" class="terminal-link">"-rw-r--r--  about.md"</A>
                                     <A href="/resume" class="terminal-link">"-rw-r--r--  resume.md"</A>
+                                    <A href="/bookmarks" class="terminal-link">"-rw-r--r--  bookmarks.ron"</A>
                                 </div>
                             </div>
                             <div class="terminal-block">
