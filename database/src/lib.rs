@@ -177,6 +177,14 @@ fn init_schema(
             approved INTEGER NOT NULL,
             created_at TEXT NOT NULL
         )",
+        "CREATE TABLE IF NOT EXISTS audit_logs (
+            row_id INTEGER PRIMARY KEY AUTO_INCREMENT,
+            id TEXT NOT NULL,
+            action TEXT NOT NULL,
+            target TEXT NOT NULL,
+            status TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )",
     ];
 
     for ddl in statements {
