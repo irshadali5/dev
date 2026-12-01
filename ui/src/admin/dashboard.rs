@@ -1,6 +1,6 @@
+use api::*;
 use leptos::*;
 use leptos_router::*;
-use api::*;
 
 #[component]
 pub fn LoginPage() -> impl IntoView {
@@ -8,19 +8,21 @@ pub fn LoginPage() -> impl IntoView {
     let (password, set_password) = create_signal(String::new());
     let (error_msg, set_error_msg) = create_signal(String::new());
     let (success_msg, set_success_msg) = create_signal(String::new());
+    let navigate = use_navigate();
 
     let login_action = create_action(move |(e, p): &(String, String)| {
         let e = e.clone();
         let p = p.clone();
+        let navigate = navigate.clone();
         async move {
             match login(e, p).await {
                 Ok(_) => {
-                    set_success_msg.set("Login successful!".to_string());
+                    set_success_msg.set("Login successful! Redirecting...".to_string());
                     set_error_msg.set(String::new());
-                    // Normally we would redirect here
+                    navigate("/admin", Default::default());
                 }
                 Err(err) => {
-                    set_error_msg.set(format!("Login failed: {:?}", err));
+                    set_error_msg.set(format!("Login failed: {}", err));
                     set_success_msg.set(String::new());
                 }
             }
@@ -37,15 +39,17 @@ pub fn LoginPage() -> impl IntoView {
                 } class="auth-form">
                     <div class="form-group">
                         <label class="form-label">"Email"</label>
-                        <input type="email" class="form-input" on:input=move |ev| set_email.set(event_target_value(&ev)) prop:value=email/>
+                        <input type="email" class="form-input" required=true on:input=move |ev| set_email.set(event_target_value(&ev)) prop:value=email/>
                     </div>
                     <div class="form-group">
                         <label class="form-label">"Password"</label>
-                        <input type="password" class="form-input" on:input=move |ev| set_password.set(event_target_value(&ev)) prop:value=password/>
+                        <input type="password" class="form-input" required=true on:input=move |ev| set_password.set(event_target_value(&ev)) prop:value=password/>
                     </div>
-                    <button type="submit" class="glass-button btn-primary btn-block">"Login"</button>
+                    <button type="submit" class="glass-button btn-primary btn-block" disabled=login_action.pending()>
+                        {move || if login_action.pending().get() { "Signing in..." } else { "Login" }}
+                    </button>
                 </form>
-                
+
                 {move || {
                     let err = error_msg.get();
                     if !err.is_empty() {
@@ -54,7 +58,7 @@ pub fn LoginPage() -> impl IntoView {
                         view! { <span></span> }.into_view()
                     }
                 }}
-                
+
                 {move || {
                     let succ = success_msg.get();
                     if !succ.is_empty() {
@@ -68,11 +72,10 @@ pub fn LoginPage() -> impl IntoView {
     }
 }
 
-
 #[component]
 pub fn Authenticated(children: ChildrenFn) -> impl IntoView {
     let auth = create_resource(|| (), |_| async move { check_auth().await.unwrap_or(false) });
-    
+
     let children_view = children().into_view();
 
     view! {
@@ -128,15 +131,13 @@ pub fn AdminDashboard() -> impl IntoView {
 
 #[component]
 pub fn AdminOverview() -> impl IntoView {
-    let articles_res = create_resource(|| (), |_| async move { api::get_articles().await.unwrap_or_default().len() });
-    let projects_res = create_resource(|| (), |_| async move { api::get_projects().await.unwrap_or_default().len() });
-    let books_res = create_resource(|| (), |_| async move { api::get_books().await.unwrap_or_default().len() });
-    let skills_res = create_resource(|| (), |_| async move { api::get_skills().await.unwrap_or_default().len() });
+    let overview_res = create_resource(
+        || (),
+        |_| async move { api::get_system_overview().await.unwrap_or_default() },
+    );
 
     let (reindex_status, set_reindex_status) = create_signal(String::new());
-    let reindex_action = create_action(move |_: &()| async move {
-        api::rebuild_search_index().await
-    });
+    let reindex_action = create_action(move |_: &()| async move { api::rebuild_search_index().await });
     create_effect(move |_| {
         if let Some(res) = reindex_action.value().get() {
             match res {
@@ -145,6 +146,8 @@ pub fn AdminOverview() -> impl IntoView {
             }
         }
     });
+
+    let ov = move || overview_res.get().unwrap_or_default();
 
     view! {
         <div class="animate-in fade-in">
@@ -169,53 +172,70 @@ pub fn AdminOverview() -> impl IntoView {
                     view! { <p class="text-muted" style="margin-bottom: 1rem;">{msg}</p> }.into_view()
                 }
             }}
-            
+
             <div class="dashboard-grid">
                 <div class="metric-card glass-panel">
                     <span class="metric-title">"Published Articles"</span>
-                    <span class="metric-value">{move || articles_res.get().unwrap_or(0)}</span>
+                    <span class="metric-value">{move || ov().articles_count}</span>
                     <span class="metric-trend info">"DB + content/articles"</span>
                 </div>
                 <div class="metric-card glass-panel">
                     <span class="metric-title">"Projects"</span>
-                    <span class="metric-value">{move || projects_res.get().unwrap_or(0)}</span>
+                    <span class="metric-value">{move || ov().projects_count}</span>
                     <span class="metric-trend info">"DB + content/projects"</span>
                 </div>
                 <div class="metric-card glass-panel">
                     <span class="metric-title">"Books"</span>
-                    <span class="metric-value">{move || books_res.get().unwrap_or(0)}</span>
+                    <span class="metric-value">{move || ov().books_count}</span>
                     <span class="metric-trend info">"DB + content/books"</span>
                 </div>
                 <div class="metric-card glass-panel">
                     <span class="metric-title">"Skills"</span>
-                    <span class="metric-value">{move || skills_res.get().unwrap_or(0)}</span>
+                    <span class="metric-value">{move || ov().skills_count}</span>
                     <span class="metric-trend up">"Stoolap MVCC"</span>
                 </div>
             </div>
-            
+
             <div class="admin-card glass-panel mt-6" style="margin-top: 1.5rem;">
-                <h2 class="admin-card-title">"Recent System Logs"</h2>
+                <h2 class="admin-card-title">"Live Operational Telemetry"</h2>
                 <div class="table-responsive">
                     <table class="admin-table">
                         <tr class="table-header-row">
-                            <th class="table-th">"Time"</th>
-                            <th class="table-th">"Event"</th>
+                            <th class="table-th">"Subsystem"</th>
+                            <th class="table-th">"Metric"</th>
                             <th class="table-th">"Status"</th>
                         </tr>
                         <tr class="table-row">
-                            <td class="table-td text-muted font-mono">"10:45 AM"</td>
-                            <td class="table-td">"Database Backup Completed"</td>
-                            <td class="table-td"><span class="status-badge success">"Success"</span></td>
+                            <td class="table-td">"Page Views (Analytics)"</td>
+                            <td class="table-td font-mono">{move || ov().total_views}</td>
+                            <td class="table-td"><A href="/admin/analytics" class="status-badge info">"View Breakdown"</A></td>
                         </tr>
                         <tr class="table-row">
-                            <td class="table-td text-muted font-mono">"09:12 AM"</td>
-                            <td class="table-td">"Search Index Synced"</td>
-                            <td class="table-td"><span class="status-badge info">"Info"</span></td>
+                            <td class="table-td">"Unread Contact Messages"</td>
+                            <td class="table-td font-mono">{move || ov().unread_messages}</td>
+                            <td class="table-td">
+                                {move || if ov().unread_messages > 0 {
+                                    view! { <A href="/admin/messages" class="status-badge warning">"Needs Review"</A> }.into_view()
+                                } else {
+                                    view! { <span class="status-badge success">"Inbox Clear"</span> }.into_view()
+                                }}
+                            </td>
                         </tr>
                         <tr class="table-row">
-                            <td class="table-td text-muted font-mono">"08:30 AM"</td>
-                            <td class="table-td">"Failed Login Attempt (admin)"</td>
-                            <td class="table-td"><span class="status-badge warning">"Warning"</span></td>
+                            <td class="table-td">"Pending Comments"</td>
+                            <td class="table-td font-mono">{move || ov().pending_comments}</td>
+                            <td class="table-td">
+                                {move || if ov().pending_comments > 0 {
+                                    view! { <A href="/admin/messages" class="status-badge warning">"Moderation Queue"</A> }.into_view()
+                                } else {
+                                    view! { <span class="status-badge success">"All Moderated"</span> }.into_view()
+                                }}
+                            </td>
+                        </tr>
+                        <tr class="table-row">
+                            <td class="table-td">"Active Newsletter Subscribers"</td>
+                            <td class="table-td font-mono">{move || ov().subscribers}</td>
+                            <td class="table-td"><span class="status-badge success">"Active"</span></td>
                         </tr>
                     </table>
                 </div>
@@ -227,16 +247,16 @@ pub fn AdminOverview() -> impl IntoView {
 #[component]
 pub fn AdminAnalytics() -> impl IntoView {
     let analytics = create_resource(|| (), |_| async move { get_analytics().await.unwrap_or_default() });
-    
+
     view! {
         <div class="animate-in fade-in">
             <h1 class="admin-page-title">"Analytics"</h1>
-            <Transition fallback=move || view! { 
+            <Transition fallback=move || view! {
                 <div>
                     <div class="skeleton-loader skeleton-title"></div>
                     <div class="skeleton-loader skeleton-text"></div>
                     <div class="skeleton-loader skeleton-text short"></div>
-                </div> 
+                </div>
             }>
                 {move || {
                     analytics.get().map(|views| {
@@ -269,12 +289,9 @@ pub fn AdminAnalytics() -> impl IntoView {
 
 #[component]
 pub fn AdminSettings() -> impl IntoView {
-    let rebuild_action = create_action(|_: &()| async move {
-        rebuild_search_index().await
-    });
-    let logout_action = create_action(|_: &()| async move {
-        api::logout().await
-    });
+    let rebuild_action = create_action(|_: &()| async move { rebuild_search_index().await });
+    let clear_cache_action = create_action(|_: &()| async move { api::clear_cache().await });
+    let logout_action = create_action(|_: &()| async move { api::logout().await });
     let pw_action = create_server_action::<api::ChangePassword>();
 
     create_effect(move |_| {
@@ -283,7 +300,7 @@ pub fn AdminSettings() -> impl IntoView {
             navigate("/login", Default::default());
         }
     });
-    
+
     view! {
         <div class="animate-in fade-in">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; flex-wrap: wrap; gap: 1rem;">
@@ -298,21 +315,34 @@ pub fn AdminSettings() -> impl IntoView {
             </div>
 
             <div class="admin-card glass-panel" style="margin-bottom: 1.5rem;">
-                <h2 class="admin-card-title">"Search Engine"</h2>
-                <p class="text-slate-400 mb-6">"Rebuild the Tantivy search index from the current content directory."</p>
-                <button 
-                    on:click=move |_| rebuild_action.dispatch(()) 
-                    disabled=rebuild_action.pending()
-                    class="glass-button glow-button auto-width"
-                >
-                    {move || if rebuild_action.pending().get() { "Rebuilding..." } else { "Rebuild Index" }}
-                </button>
+                <h2 class="admin-card-title">"Search Engine & Cache"</h2>
+                <p class="text-slate-400 mb-6">"Rebuild the Tantivy search index or flush in-memory feed, sitemap, and GitHub caches."</p>
+                <div style="display: flex; gap: 0.75rem; flex-wrap: wrap;">
+                    <button
+                        on:click=move |_| rebuild_action.dispatch(())
+                        disabled=rebuild_action.pending()
+                        class="glass-button glow-button auto-width"
+                    >
+                        {move || if rebuild_action.pending().get() { "Rebuilding..." } else { "Rebuild Index" }}
+                    </button>
+                    <button
+                        on:click=move |_| clear_cache_action.dispatch(())
+                        disabled=clear_cache_action.pending()
+                        class="btn btn-secondary"
+                    >
+                        {move || if clear_cache_action.pending().get() { "Clearing..." } else { "Flush Memory Cache" }}
+                    </button>
+                </div>
                 {move || {
-                    rebuild_action.value().get().map(|res| {
-                        match res {
-                            Ok(_) => view! { <p class="text-green-400 text-sm mt-4">"Search index rebuilt successfully."</p> }.into_view(),
-                            Err(e) => view! { <p class="text-red-400 text-sm mt-4">"Failed to rebuild index: " {e.to_string()}</p> }.into_view()
-                        }
+                    rebuild_action.value().get().map(|res| match res {
+                        Ok(_) => view! { <p class="text-green-400 text-sm mt-4">"Search index rebuilt successfully."</p> }.into_view(),
+                        Err(e) => view! { <p class="text-red-400 text-sm mt-4">"Failed to rebuild index: " {e.to_string()}</p> }.into_view(),
+                    })
+                }}
+                {move || {
+                    clear_cache_action.value().get().map(|res| match res {
+                        Ok(_) => view! { <p class="text-green-400 text-sm mt-4">"In-memory cache cleared."</p> }.into_view(),
+                        Err(e) => view! { <p class="text-red-400 text-sm mt-4">"Failed to clear cache: " {e.to_string()}</p> }.into_view(),
                     })
                 }}
             </div>
@@ -342,4 +372,3 @@ pub fn AdminSettings() -> impl IntoView {
         </div>
     }
 }
-
