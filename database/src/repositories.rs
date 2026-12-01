@@ -1,10 +1,27 @@
-use crate::DatabaseConnection;
+use crate::{sql_escape, DatabaseConnection};
 use chrono::{DateTime, Utc};
-use domain::models::{Article, Book, ContactMessage, NewsletterSubscriber, Project, Skill, TimelineItem, User};
+use domain::models::{
+    Article, ArticleComment, Book, ContactMessage, NewsletterSubscriber, Project, Skill,
+    TimelineItem, User,
+};
 use std::error::Error;
 use uuid::Uuid;
 
 type DbResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
+
+fn parse_uuid(raw: &str) -> Uuid {
+    Uuid::parse_str(raw).unwrap_or_else(|_| Uuid::new_v4())
+}
+
+fn parse_dt(raw: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(raw)
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(|_| Utc::now())
+}
+
+fn non_empty(opt: Option<String>) -> Option<String> {
+    opt.filter(|s| !s.is_empty())
+}
 
 pub struct UserRepository {
     conn: DatabaseConnection,
@@ -15,38 +32,36 @@ impl UserRepository {
         Self { conn }
     }
 
+    fn parse_user_row(row: &stoolap::ResultRow, fallback_id: Option<Uuid>) -> DbResult<User> {
+        let id_str: String = row.get(0)?;
+        let email: String = row.get(1)?;
+        let password_hash: String = row.get(2)?;
+        let role: String = row.get(3)?;
+        let created_at_str: String = row.get(4)?;
+        let updated_at_str: String = row.get(5)?;
+
+        let id = Uuid::parse_str(&id_str).unwrap_or_else(|_| fallback_id.unwrap_or_else(Uuid::new_v4));
+
+        Ok(User {
+            id,
+            email,
+            password_hash,
+            role,
+            created_at: parse_dt(&created_at_str),
+            updated_at: parse_dt(&updated_at_str),
+        })
+    }
+
     pub async fn get_user_by_email(&self, email: &str) -> DbResult<Option<User>> {
         let db = self.conn.inner();
         let query_sql = format!(
             "SELECT id, email, password_hash, role, created_at, updated_at FROM users WHERE email = '{}' LIMIT 1",
-            email.replace('\'', "''")
+            sql_escape(email)
         );
         let mut rows = db.query(&query_sql, ())?;
         if let Some(row_res) = rows.next() {
             let row = row_res?;
-            let id_str: String = row.get(0)?;
-            let email: String = row.get(1)?;
-            let password_hash: String = row.get(2)?;
-            let role: String = row.get(3)?;
-            let created_at_str: String = row.get(4)?;
-            let updated_at_str: String = row.get(5)?;
-
-            let id = Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::new_v4());
-            let created_at = DateTime::parse_from_rfc3339(&created_at_str)
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
-            let updated_at = DateTime::parse_from_rfc3339(&updated_at_str)
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
-
-            return Ok(Some(User {
-                id,
-                email,
-                password_hash,
-                role,
-                created_at,
-                updated_at,
-            }));
+            return Ok(Some(Self::parse_user_row(&row, None)?));
         }
         Ok(None)
     }
@@ -54,16 +69,15 @@ impl UserRepository {
     pub async fn add_user(&self, email: &str, password_hash: &str, role: &str) -> DbResult<User> {
         let db = self.conn.inner();
         let id = Uuid::new_v4();
-        let id_str = id.to_string();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
 
         let sql = format!(
             "INSERT INTO users (id, email, password_hash, role, created_at, updated_at) VALUES ('{}', '{}', '{}', '{}', '{}', '{}')",
-            id_str,
-            email.replace('\'', "''"),
-            password_hash.replace('\'', "''"),
-            role.replace('\'', "''"),
+            id,
+            sql_escape(email),
+            sql_escape(password_hash),
+            sql_escape(role),
             now_str,
             now_str
         );
@@ -88,29 +102,7 @@ impl UserRepository {
         let mut rows = db.query(&query_sql, ())?;
         if let Some(row_res) = rows.next() {
             let row = row_res?;
-            let id_str: String = row.get(0)?;
-            let email: String = row.get(1)?;
-            let password_hash: String = row.get(2)?;
-            let role: String = row.get(3)?;
-            let created_at_str: String = row.get(4)?;
-            let updated_at_str: String = row.get(5)?;
-
-            let uid = Uuid::parse_str(&id_str).unwrap_or(id);
-            let created_at = DateTime::parse_from_rfc3339(&created_at_str)
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
-            let updated_at = DateTime::parse_from_rfc3339(&updated_at_str)
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
-
-            return Ok(Some(User {
-                id: uid,
-                email,
-                password_hash,
-                role,
-                created_at,
-                updated_at,
-            }));
+            return Ok(Some(Self::parse_user_row(&row, Some(id))?));
         }
         Ok(None)
     }
@@ -120,7 +112,7 @@ impl UserRepository {
         let now_str = Utc::now().to_rfc3339();
         let sql = format!(
             "UPDATE users SET password_hash = '{}', updated_at = '{}' WHERE id = '{}'",
-            password_hash.replace('\'', "''"),
+            sql_escape(password_hash),
             now_str,
             id
         );
@@ -136,6 +128,36 @@ pub struct ArticleRepository {
 impl ArticleRepository {
     pub fn new(conn: DatabaseConnection) -> Self {
         Self { conn }
+    }
+
+    fn parse_article_row(row: &stoolap::ResultRow) -> DbResult<Article> {
+        let id_str: String = row.get(0)?;
+        let slug: String = row.get(1)?;
+        let title: String = row.get(2)?;
+        let description = non_empty(row.get(3).ok());
+        let body: String = row.get(4)?;
+        let published: i64 = row.get(5)?;
+        let author_id_str: String = row.get(6)?;
+        let created_at_str: String = row.get(7)?;
+        let updated_at_str: String = row.get(8)?;
+        let tags_str: Option<String> = row.get(9).ok();
+
+        let tags = tags_str
+            .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+            .unwrap_or_default();
+
+        Ok(Article {
+            id: parse_uuid(&id_str),
+            slug,
+            title,
+            description,
+            body,
+            published: published != 0,
+            author_id: parse_uuid(&author_id_str),
+            created_at: parse_dt(&created_at_str),
+            updated_at: parse_dt(&updated_at_str),
+            tags,
+        })
     }
 
     pub async fn get_published_articles(&self) -> DbResult<Vec<Article>> {
@@ -158,42 +180,7 @@ impl ArticleRepository {
         let mut articles = Vec::new();
         for row_res in rows {
             let row = row_res?;
-            let id_str: String = row.get(0)?;
-            let slug: String = row.get(1)?;
-            let title: String = row.get(2)?;
-            let description: Option<String> = row.get(3).ok();
-            let body: String = row.get(4)?;
-            let published: i64 = row.get(5)?;
-            let author_id_str: String = row.get(6)?;
-            let created_at_str: String = row.get(7)?;
-            let updated_at_str: String = row.get(8)?;
-            let tags_str: Option<String> = row.get(9).ok();
-
-            let id = Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::new_v4());
-            let author_id = Uuid::parse_str(&author_id_str).unwrap_or_else(|_| Uuid::new_v4());
-            let created_at = DateTime::parse_from_rfc3339(&created_at_str)
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
-            let updated_at = DateTime::parse_from_rfc3339(&updated_at_str)
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
-
-            let tags = tags_str
-                .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
-                .unwrap_or_default();
-
-            articles.push(Article {
-                id,
-                slug,
-                title,
-                description,
-                body,
-                published: published != 0,
-                author_id,
-                created_at,
-                updated_at,
-                tags,
-            });
+            articles.push(Self::parse_article_row(&row)?);
         }
 
         Ok(articles)
@@ -203,48 +190,13 @@ impl ArticleRepository {
         let db = self.conn.inner();
         let sql = format!(
             "SELECT id, slug, title, description, body, published, author_id, created_at, updated_at, tags FROM articles WHERE slug = '{}' LIMIT 1",
-            slug.replace('\'', "''")
+            sql_escape(slug)
         );
         let mut rows = db.query(&sql, ())?;
 
         if let Some(row_res) = rows.next() {
             let row = row_res?;
-            let id_str: String = row.get(0)?;
-            let slug_val: String = row.get(1)?;
-            let title: String = row.get(2)?;
-            let description: Option<String> = row.get(3).ok();
-            let body: String = row.get(4)?;
-            let published: i64 = row.get(5)?;
-            let author_id_str: String = row.get(6)?;
-            let created_at_str: String = row.get(7)?;
-            let updated_at_str: String = row.get(8)?;
-            let tags_str: Option<String> = row.get(9).ok();
-
-            let id = Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::new_v4());
-            let author_id = Uuid::parse_str(&author_id_str).unwrap_or_else(|_| Uuid::new_v4());
-            let created_at = DateTime::parse_from_rfc3339(&created_at_str)
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
-            let updated_at = DateTime::parse_from_rfc3339(&updated_at_str)
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
-
-            let tags = tags_str
-                .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
-                .unwrap_or_default();
-
-            return Ok(Some(Article {
-                id,
-                slug: slug_val,
-                title,
-                description,
-                body,
-                published: published != 0,
-                author_id,
-                created_at,
-                updated_at,
-                tags,
-            }));
+            return Ok(Some(Self::parse_article_row(&row)?));
         }
 
         Ok(None)
@@ -261,21 +213,19 @@ impl ArticleRepository {
     ) -> DbResult<Article> {
         let db = self.conn.inner();
         let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let author_id_str = author_id.to_string();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
         let pub_int = if published { 1 } else { 0 };
 
         let sql = format!(
             "INSERT INTO articles (id, slug, title, description, body, published, author_id, created_at, updated_at, tags) VALUES ('{}', '{}', '{}', '{}', '{}', {}, '{}', '{}', '{}', '[]')",
-            id_str,
-            slug.replace('\'', "''"),
-            title.replace('\'', "''"),
-            description.replace('\'', "''"),
-            body.replace('\'', "''"),
+            id,
+            sql_escape(slug),
+            sql_escape(title),
+            sql_escape(description),
+            sql_escape(body),
             pub_int,
-            author_id_str,
+            author_id,
             now_str,
             now_str
         );
@@ -285,7 +235,7 @@ impl ArticleRepository {
             id,
             slug: slug.to_string(),
             title: title.to_string(),
-            description: Some(description.to_string()),
+            description: non_empty(Some(description.to_string())),
             body: body.to_string(),
             published,
             author_id,
@@ -305,19 +255,18 @@ impl ArticleRepository {
         published: bool,
     ) -> DbResult<()> {
         let db = self.conn.inner();
-        let id_str = id.to_string();
         let now_str = Utc::now().to_rfc3339();
         let pub_int = if published { 1 } else { 0 };
 
         let sql = format!(
             "UPDATE articles SET slug = '{}', title = '{}', description = '{}', body = '{}', published = {}, updated_at = '{}' WHERE id = '{}'",
-            slug.replace('\'', "''"),
-            title.replace('\'', "''"),
-            description.replace('\'', "''"),
-            body.replace('\'', "''"),
+            sql_escape(slug),
+            sql_escape(title),
+            sql_escape(description),
+            sql_escape(body),
             pub_int,
             now_str,
-            id_str
+            id
         );
         db.execute(&sql, ())?;
         Ok(())
@@ -334,7 +283,7 @@ impl ArticleRepository {
         let db = self.conn.inner();
         let sql = format!(
             "SELECT likes_count FROM article_likes WHERE slug = '{}' LIMIT 1",
-            slug.replace('\'', "''")
+            sql_escape(slug)
         );
         let mut rows = db.query(&sql, ())?;
         if let Some(row_res) = rows.next() {
@@ -347,27 +296,26 @@ impl ArticleRepository {
 
     pub async fn increment_likes(&self, slug: &str) -> DbResult<u64> {
         let db = self.conn.inner();
+        let escaped_slug = sql_escape(slug);
         let check_sql = format!(
-            "SELECT row_id, likes_count FROM article_likes WHERE slug = '{}' LIMIT 1",
-            slug.replace('\'', "''")
+            "SELECT row_id FROM article_likes WHERE slug = '{}' LIMIT 1",
+            escaped_slug
         );
         let mut existing = db.query(&check_sql, ())?;
         if let Some(row_res) = existing.next() {
             let row = row_res?;
             let row_id: i64 = row.get(0)?;
-            let current: i64 = row.get(1)?;
-            let next_count = current + 1;
             let update_sql = format!(
-                "UPDATE article_likes SET likes_count = {} WHERE row_id = {}",
-                next_count, row_id
+                "UPDATE article_likes SET likes_count = likes_count + 1 WHERE row_id = {}",
+                row_id
             );
             db.execute(&update_sql, ())?;
-            return Ok(next_count as u64);
+            return self.get_likes(slug).await;
         }
 
         let insert_sql = format!(
             "INSERT INTO article_likes (slug, likes_count) VALUES ('{}', 1)",
-            slug.replace('\'', "''")
+            escaped_slug
         );
         db.execute(&insert_sql, ())?;
         Ok(1)
@@ -398,29 +346,21 @@ impl ProjectRepository {
             let title: String = row.get(2)?;
             let description: String = row.get(3)?;
             let content_html: String = row.get(4)?;
-            let github_url: Option<String> = row.get(5).ok();
-            let live_url: Option<String> = row.get(6).ok();
+            let github_url = non_empty(row.get(5).ok());
+            let live_url = non_empty(row.get(6).ok());
             let created_at_str: String = row.get(7)?;
             let updated_at_str: String = row.get(8)?;
 
-            let id = Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::new_v4());
-            let created_at = DateTime::parse_from_rfc3339(&created_at_str)
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
-            let updated_at = DateTime::parse_from_rfc3339(&updated_at_str)
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
-
             projects.push(Project {
-                id,
+                id: parse_uuid(&id_str),
                 slug,
                 title,
                 description,
                 content_html,
                 github_url,
                 live_url,
-                created_at,
-                updated_at,
+                created_at: parse_dt(&created_at_str),
+                updated_at: parse_dt(&updated_at_str),
                 tags: vec![],
                 architecture: None,
                 benchmarks: None,
@@ -442,22 +382,23 @@ impl ProjectRepository {
     ) -> DbResult<Project> {
         let db = self.conn.inner();
         let id = Uuid::new_v4();
-        let id_str = id.to_string();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
 
+        let github_url = non_empty(github_url);
+        let live_url = non_empty(live_url);
         let gh_val = github_url.as_deref().unwrap_or("");
         let live_val = live_url.as_deref().unwrap_or("");
 
         let sql = format!(
             "INSERT INTO projects (id, slug, title, description, content_html, github_url, live_url, created_at, updated_at) VALUES ('{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}')",
-            id_str,
-            slug.replace('\'', "''"),
-            title.replace('\'', "''"),
-            description.replace('\'', "''"),
-            content_html.replace('\'', "''"),
-            gh_val.replace('\'', "''"),
-            live_val.replace('\'', "''"),
+            id,
+            sql_escape(slug),
+            sql_escape(title),
+            sql_escape(description),
+            sql_escape(content_html),
+            sql_escape(gh_val),
+            sql_escape(live_val),
             now_str,
             now_str
         );
@@ -492,21 +433,20 @@ impl ProjectRepository {
         live_url: Option<String>,
     ) -> DbResult<()> {
         let db = self.conn.inner();
-        let id_str = id.to_string();
         let now_str = Utc::now().to_rfc3339();
         let gh_val = github_url.as_deref().unwrap_or("");
         let live_val = live_url.as_deref().unwrap_or("");
 
         let sql = format!(
             "UPDATE projects SET slug = '{}', title = '{}', description = '{}', content_html = '{}', github_url = '{}', live_url = '{}', updated_at = '{}' WHERE id = '{}'",
-            slug.replace('\'', "''"),
-            title.replace('\'', "''"),
-            description.replace('\'', "''"),
-            content_html.replace('\'', "''"),
-            gh_val.replace('\'', "''"),
-            live_val.replace('\'', "''"),
+            sql_escape(slug),
+            sql_escape(title),
+            sql_escape(description),
+            sql_escape(content_html),
+            sql_escape(gh_val),
+            sql_escape(live_val),
             now_str,
-            id_str
+            id
         );
         db.execute(&sql, ())?;
         Ok(())
@@ -542,28 +482,19 @@ impl BookRepository {
             let id_str: String = row.get(0)?;
             let slug: String = row.get(1)?;
             let title: String = row.get(2)?;
-            let description: Option<String> = row.get(3).ok();
+            let description = non_empty(row.get(3).ok());
             let author_id_str: String = row.get(4)?;
             let created_at_str: String = row.get(5)?;
             let updated_at_str: String = row.get(6)?;
 
-            let id = Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::new_v4());
-            let author_id = Uuid::parse_str(&author_id_str).unwrap_or_else(|_| Uuid::new_v4());
-            let created_at = DateTime::parse_from_rfc3339(&created_at_str)
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
-            let updated_at = DateTime::parse_from_rfc3339(&updated_at_str)
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
-
             books.push(Book {
-                id,
+                id: parse_uuid(&id_str),
                 slug,
                 title,
                 description,
-                author_id,
-                created_at,
-                updated_at,
+                author_id: parse_uuid(&author_id_str),
+                created_at: parse_dt(&created_at_str),
+                updated_at: parse_dt(&updated_at_str),
             });
         }
 
@@ -579,19 +510,18 @@ impl BookRepository {
     ) -> DbResult<Book> {
         let db = self.conn.inner();
         let id = Uuid::new_v4();
-        let id_str = id.to_string();
-        let author_id_str = author_id.to_string();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
+        let description = non_empty(description);
         let desc_val = description.as_deref().unwrap_or("");
 
         let sql = format!(
             "INSERT INTO books (id, slug, title, description, author_id, created_at, updated_at) VALUES ('{}', '{}', '{}', '{}', '{}', '{}', '{}')",
-            id_str,
-            slug.replace('\'', "''"),
-            title.replace('\'', "''"),
-            desc_val.replace('\'', "''"),
-            author_id_str,
+            id,
+            sql_escape(slug),
+            sql_escape(title),
+            sql_escape(desc_val),
+            author_id,
             now_str,
             now_str
         );
@@ -616,17 +546,16 @@ impl BookRepository {
         description: Option<String>,
     ) -> DbResult<()> {
         let db = self.conn.inner();
-        let id_str = id.to_string();
         let now_str = Utc::now().to_rfc3339();
         let desc_val = description.as_deref().unwrap_or("");
 
         let sql = format!(
             "UPDATE books SET slug = '{}', title = '{}', description = '{}', updated_at = '{}' WHERE id = '{}'",
-            slug.replace('\'', "''"),
-            title.replace('\'', "''"),
-            desc_val.replace('\'', "''"),
+            sql_escape(slug),
+            sql_escape(title),
+            sql_escape(desc_val),
             now_str,
-            id_str
+            id
         );
         db.execute(&sql, ())?;
         Ok(())
@@ -669,24 +598,16 @@ impl PortfolioRepository {
             let created_at_str: String = row.get(7)?;
             let updated_at_str: String = row.get(8)?;
 
-            let id = Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::new_v4());
-            let created_at = DateTime::parse_from_rfc3339(&created_at_str)
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
-            let updated_at = DateTime::parse_from_rfc3339(&updated_at_str)
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
-
             items.push(TimelineItem {
-                id,
+                id: parse_uuid(&id_str),
                 item_type,
                 title,
                 organization,
                 period,
                 description,
                 order_index: order_index as i32,
-                created_at,
-                updated_at,
+                created_at: parse_dt(&created_at_str),
+                updated_at: parse_dt(&updated_at_str),
             });
         }
 
@@ -704,18 +625,17 @@ impl PortfolioRepository {
     ) -> DbResult<TimelineItem> {
         let db = self.conn.inner();
         let id = Uuid::new_v4();
-        let id_str = id.to_string();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
 
         let sql = format!(
             "INSERT INTO timeline_items (id, item_type, title, organization, period, description, order_index, created_at, updated_at) VALUES ('{}', '{}', '{}', '{}', '{}', '{}', {}, '{}', '{}')",
-            id_str,
-            item_type.replace('\'', "''"),
-            title.replace('\'', "''"),
-            organization.replace('\'', "''"),
-            period.replace('\'', "''"),
-            description.replace('\'', "''"),
+            id,
+            sql_escape(item_type),
+            sql_escape(title),
+            sql_escape(organization),
+            sql_escape(period),
+            sql_escape(description),
             order_index,
             now_str,
             now_str
@@ -759,21 +679,13 @@ impl PortfolioRepository {
             let created_at_str: String = row.get(4)?;
             let updated_at_str: String = row.get(5)?;
 
-            let id = Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::new_v4());
-            let created_at = DateTime::parse_from_rfc3339(&created_at_str)
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
-            let updated_at = DateTime::parse_from_rfc3339(&updated_at_str)
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
-
             skills.push(Skill {
-                id,
+                id: parse_uuid(&id_str),
                 category,
                 name,
                 order_index: order_index as i32,
-                created_at,
-                updated_at,
+                created_at: parse_dt(&created_at_str),
+                updated_at: parse_dt(&updated_at_str),
             });
         }
 
@@ -783,15 +695,14 @@ impl PortfolioRepository {
     pub async fn add_skill(&self, category: &str, name: &str, order_index: i32) -> DbResult<Skill> {
         let db = self.conn.inner();
         let id = Uuid::new_v4();
-        let id_str = id.to_string();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
 
         let sql = format!(
             "INSERT INTO skills (id, category, name, order_index, created_at, updated_at) VALUES ('{}', '{}', '{}', {}, '{}', '{}')",
-            id_str,
-            category.replace('\'', "''"),
-            name.replace('\'', "''"),
+            id,
+            sql_escape(category),
+            sql_escape(name),
             order_index,
             now_str,
             now_str
@@ -825,19 +736,23 @@ impl ContactRepository {
         Self { conn }
     }
 
-    pub async fn save_message(&self, name: &str, email: &str, message: &str) -> DbResult<ContactMessage> {
+    pub async fn save_message(
+        &self,
+        name: &str,
+        email: &str,
+        message: &str,
+    ) -> DbResult<ContactMessage> {
         let db = self.conn.inner();
         let id = Uuid::new_v4();
-        let id_str = id.to_string();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
 
         let sql = format!(
             "INSERT INTO contact_messages (id, name, email, message, is_read, created_at) VALUES ('{}', '{}', '{}', '{}', 0, '{}')",
-            id_str,
-            name.replace('\'', "''"),
-            email.replace('\'', "''"),
-            message.replace('\'', "''"),
+            id,
+            sql_escape(name),
+            sql_escape(email),
+            sql_escape(message),
             now_str
         );
         db.execute(&sql, ())?;
@@ -869,18 +784,13 @@ impl ContactRepository {
             let is_read: i64 = row.get(4)?;
             let created_at_str: String = row.get(5)?;
 
-            let id = Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::new_v4());
-            let created_at = DateTime::parse_from_rfc3339(&created_at_str)
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
-
             messages.push(ContactMessage {
-                id,
+                id: parse_uuid(&id_str),
                 name,
                 email,
                 message,
                 is_read: is_read != 0,
-                created_at,
+                created_at: parse_dt(&created_at_str),
             });
         }
 
@@ -892,6 +802,24 @@ impl ContactRepository {
         let sql = format!("UPDATE contact_messages SET is_read = 1 WHERE id = '{}'", id);
         db.execute(&sql, ())?;
         Ok(())
+    }
+
+    pub async fn delete_message(&self, id: Uuid) -> DbResult<()> {
+        let db = self.conn.inner();
+        let sql = format!("DELETE FROM contact_messages WHERE id = '{}'", id);
+        db.execute(&sql, ())?;
+        Ok(())
+    }
+
+    pub async fn get_unread_count(&self) -> DbResult<usize> {
+        let db = self.conn.inner();
+        let mut rows = db.query("SELECT count(*) FROM contact_messages WHERE is_read = 0", ())?;
+        if let Some(row_res) = rows.next() {
+            let row = row_res?;
+            let count: i64 = row.get(0)?;
+            return Ok(count.max(0) as usize);
+        }
+        Ok(0)
     }
 }
 
@@ -907,22 +835,24 @@ impl NewsletterRepository {
     pub async fn subscribe(&self, email: &str) -> DbResult<NewsletterSubscriber> {
         let db = self.conn.inner();
         let clean_email = email.trim().to_lowercase();
+        let escaped_email = sql_escape(&clean_email);
         let now = Utc::now();
         let now_str = now.to_rfc3339();
 
-        // Check if exists
         let check_sql = format!(
             "SELECT id, email, is_active, subscribed_at FROM newsletter_subscribers WHERE email = '{}' LIMIT 1",
-            clean_email.replace('\'', "''")
+            escaped_email
         );
         let mut existing = db.query(&check_sql, ())?;
         if let Some(row_res) = existing.next() {
             let row = row_res?;
             let id_str: String = row.get(0)?;
-            let id = Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::new_v4());
+            let id = parse_uuid(&id_str);
 
-            // Re-activate if inactive
-            let update_sql = format!("UPDATE newsletter_subscribers SET is_active = 1 WHERE id = '{}'", id_str);
+            let update_sql = format!(
+                "UPDATE newsletter_subscribers SET is_active = 1 WHERE id = '{}'",
+                sql_escape(&id_str)
+            );
             db.execute(&update_sql, ())?;
 
             return Ok(NewsletterSubscriber {
@@ -933,14 +863,10 @@ impl NewsletterRepository {
             });
         }
 
-        // Insert new
         let id = Uuid::new_v4();
-        let id_str = id.to_string();
         let insert_sql = format!(
             "INSERT INTO newsletter_subscribers (id, email, is_active, subscribed_at) VALUES ('{}', '{}', 1, '{}')",
-            id_str,
-            clean_email.replace('\'', "''"),
-            now_str
+            id, escaped_email, now_str
         );
         db.execute(&insert_sql, ())?;
 
@@ -957,7 +883,7 @@ impl NewsletterRepository {
         let clean_email = email.trim().to_lowercase();
         let sql = format!(
             "UPDATE newsletter_subscribers SET is_active = 0 WHERE email = '{}'",
-            clean_email.replace('\'', "''")
+            sql_escape(&clean_email)
         );
         db.execute(&sql, ())?;
         Ok(true)
@@ -978,16 +904,11 @@ impl NewsletterRepository {
             let is_active: i64 = row.get(2)?;
             let subscribed_at_str: String = row.get(3)?;
 
-            let id = Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::new_v4());
-            let subscribed_at = DateTime::parse_from_rfc3339(&subscribed_at_str)
-                .map(|dt| dt.with_timezone(&Utc))
-                .unwrap_or_else(|_| Utc::now());
-
             subs.push(NewsletterSubscriber {
-                id,
+                id: parse_uuid(&id_str),
                 email,
                 is_active: is_active != 0,
-                subscribed_at,
+                subscribed_at: parse_dt(&subscribed_at_str),
             });
         }
 
@@ -1007,31 +928,28 @@ impl AnalyticsRepository {
     pub async fn record_view(&self, slug: &str) -> DbResult<()> {
         let db = self.conn.inner();
         let now_str = Utc::now().to_rfc3339();
+        let escaped_slug = sql_escape(slug);
         let check_sql = format!(
-            "SELECT id, view_count FROM page_views WHERE slug = '{}' LIMIT 1",
-            slug.replace('\'', "''")
+            "SELECT id FROM page_views WHERE slug = '{}' LIMIT 1",
+            escaped_slug
         );
         let mut existing = db.query(&check_sql, ())?;
         if let Some(row_res) = existing.next() {
             let row = row_res?;
             let id_str: String = row.get(0)?;
-            let view_count: i64 = row.get(1)?;
             let update_sql = format!(
-                "UPDATE page_views SET view_count = {}, last_viewed_at = '{}' WHERE id = '{}'",
-                view_count + 1,
+                "UPDATE page_views SET view_count = view_count + 1, last_viewed_at = '{}' WHERE id = '{}'",
                 now_str,
-                id_str
+                sql_escape(&id_str)
             );
             db.execute(&update_sql, ())?;
             return Ok(());
         }
 
-        let id = Uuid::new_v4().to_string();
+        let id = Uuid::new_v4();
         let insert_sql = format!(
             "INSERT INTO page_views (id, slug, view_count, last_viewed_at) VALUES ('{}', '{}', 1, '{}')",
-            id,
-            slug.replace('\'', "''"),
-            now_str
+            id, escaped_slug, now_str
         );
         db.execute(&insert_sql, ())?;
         Ok(())
@@ -1041,13 +959,13 @@ impl AnalyticsRepository {
         let db = self.conn.inner();
         let sql = format!(
             "SELECT view_count FROM page_views WHERE slug = '{}' LIMIT 1",
-            slug.replace('\'', "''")
+            sql_escape(slug)
         );
         let mut rows = db.query(&sql, ())?;
         if let Some(row_res) = rows.next() {
             let row = row_res?;
             let count: i64 = row.get(0)?;
-            return Ok(count as u64);
+            return Ok(count.max(0) as u64);
         }
         Ok(0)
     }
@@ -1059,9 +977,25 @@ impl AnalyticsRepository {
         for row_res in rows {
             let row = row_res?;
             let count: i64 = row.get(0)?;
-            total += count as u64;
+            total = total.saturating_add(count.max(0) as u64);
         }
         Ok(total)
+    }
+
+    pub async fn get_all_page_views(&self) -> DbResult<Vec<(String, i64)>> {
+        let db = self.conn.inner();
+        let rows = db.query(
+            "SELECT slug, view_count FROM page_views ORDER BY view_count DESC",
+            (),
+        )?;
+        let mut items = Vec::new();
+        for row_res in rows {
+            let row = row_res?;
+            let slug: String = row.get(0)?;
+            let count: i64 = row.get(1)?;
+            items.push((slug, count.max(0)));
+        }
+        Ok(items)
     }
 }
 
@@ -1080,7 +1014,7 @@ impl CommentRepository {
         author_name: &str,
         author_email: &str,
         body: &str,
-    ) -> DbResult<domain::models::ArticleComment> {
+    ) -> DbResult<ArticleComment> {
         let db = self.conn.inner();
         let id = Uuid::new_v4().to_string();
         let created_at = Utc::now();
@@ -1088,14 +1022,14 @@ impl CommentRepository {
         let sql = format!(
             "INSERT INTO article_comments (id, article_slug, author_name, author_email, body, approved, created_at) VALUES ('{}', '{}', '{}', '{}', '{}', 0, '{}')",
             id,
-            article_slug.replace('\'', "''"),
-            author_name.replace('\'', "''"),
-            author_email.replace('\'', "''"),
-            body.replace('\'', "''"),
+            sql_escape(article_slug),
+            sql_escape(author_name),
+            sql_escape(author_email),
+            sql_escape(body),
             created_str
         );
         db.execute(&sql, ())?;
-        Ok(domain::models::ArticleComment {
+        Ok(ArticleComment {
             id,
             article_slug: article_slug.to_string(),
             author_name: author_name.to_string(),
@@ -1106,7 +1040,7 @@ impl CommentRepository {
         })
     }
 
-    fn parse_comment_row(row: &stoolap::ResultRow) -> DbResult<domain::models::ArticleComment> {
+    fn parse_comment_row(row: &stoolap::ResultRow) -> DbResult<ArticleComment> {
         let id: String = row.get(0)?;
         let article_slug: String = row.get(1)?;
         let author_name: String = row.get(2)?;
@@ -1114,28 +1048,22 @@ impl CommentRepository {
         let body: String = row.get(4)?;
         let approved_int: i64 = row.get(5)?;
         let created_str: String = row.get(6)?;
-        let created_at = chrono::DateTime::parse_from_rfc3339(&created_str)
-            .map(|dt| dt.with_timezone(&Utc))
-            .unwrap_or_else(|_| Utc::now());
-        Ok(domain::models::ArticleComment {
+        Ok(ArticleComment {
             id,
             article_slug,
             author_name,
             author_email,
             body,
             approved: approved_int != 0,
-            created_at,
+            created_at: parse_dt(&created_str),
         })
     }
 
-    pub async fn get_approved_comments(
-        &self,
-        article_slug: &str,
-    ) -> DbResult<Vec<domain::models::ArticleComment>> {
+    pub async fn get_approved_comments(&self, article_slug: &str) -> DbResult<Vec<ArticleComment>> {
         let db = self.conn.inner();
         let sql = format!(
             "SELECT id, article_slug, author_name, author_email, body, approved, created_at FROM article_comments WHERE article_slug = '{}' AND approved = 1 ORDER BY row_id ASC",
-            article_slug.replace('\'', "''")
+            sql_escape(article_slug)
         );
         let rows = db.query(&sql, ())?;
         let mut comments = Vec::new();
@@ -1146,7 +1074,7 @@ impl CommentRepository {
         Ok(comments)
     }
 
-    pub async fn get_all_comments(&self) -> DbResult<Vec<domain::models::ArticleComment>> {
+    pub async fn get_all_comments(&self) -> DbResult<Vec<ArticleComment>> {
         let db = self.conn.inner();
         let rows = db.query(
             "SELECT id, article_slug, author_name, author_email, body, approved, created_at FROM article_comments ORDER BY row_id DESC",
@@ -1164,7 +1092,7 @@ impl CommentRepository {
         let db = self.conn.inner();
         let sql = format!(
             "UPDATE article_comments SET approved = 1 WHERE id = '{}'",
-            id.replace('\'', "''")
+            sql_escape(id)
         );
         db.execute(&sql, ())?;
         Ok(())
@@ -1174,10 +1102,21 @@ impl CommentRepository {
         let db = self.conn.inner();
         let sql = format!(
             "DELETE FROM article_comments WHERE id = '{}'",
-            id.replace('\'', "''")
+            sql_escape(id)
         );
         db.execute(&sql, ())?;
         Ok(())
+    }
+
+    pub async fn get_pending_count(&self) -> DbResult<usize> {
+        let db = self.conn.inner();
+        let mut rows = db.query("SELECT count(*) FROM article_comments WHERE approved = 0", ())?;
+        if let Some(row_res) = rows.next() {
+            let row = row_res?;
+            let count: i64 = row.get(0)?;
+            return Ok(count.max(0) as usize);
+        }
+        Ok(0)
     }
 }
 
@@ -1192,7 +1131,10 @@ mod tests {
 
         // Test Contact
         let contact_repo = ContactRepository::new(conn.clone());
-        let msg = contact_repo.save_message("Alice", "alice@example.com", "Hello from Stoolap!").await.unwrap();
+        let msg = contact_repo
+            .save_message("Alice", "alice@example.com", "Hello from Stoolap!")
+            .await
+            .unwrap();
         assert_eq!(msg.name, "Alice");
         let messages = contact_repo.get_messages().await.unwrap();
         assert_eq!(messages.len(), 1);
@@ -1204,22 +1146,28 @@ mod tests {
         let subs = news_repo.get_subscribers().await.unwrap();
         assert_eq!(subs.len(), 1);
 
-        // Test Articles
+        // Test Articles & Likes
         let article_repo = ArticleRepository::new(conn.clone());
         let author_id = Uuid::new_v4();
-        let art = article_repo.add_article(
-            "test-post",
-            "Test Post",
-            "A test description",
-            "# Heading",
-            true,
-            author_id,
-        ).await.unwrap();
+        let art = article_repo
+            .add_article(
+                "test-post",
+                "Test Post",
+                "A test description",
+                "# Heading",
+                true,
+                author_id,
+            )
+            .await
+            .unwrap();
         assert_eq!(art.slug, "test-post");
 
         let fetched = article_repo.get_article_by_slug("test-post").await.unwrap();
         assert!(fetched.is_some());
         assert_eq!(fetched.unwrap().title, "Test Post");
+
+        assert_eq!(article_repo.increment_likes("test-post").await.unwrap(), 1);
+        assert_eq!(article_repo.increment_likes("test-post").await.unwrap(), 2);
 
         // Test Analytics
         let analytics_repo = AnalyticsRepository::new(conn.clone());
