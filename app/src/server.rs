@@ -434,6 +434,124 @@ pub async fn robots_handler() -> impl axum::response::IntoResponse {
         .unwrap()
 }
 
+
+pub async fn llms_txt_handler(
+    Extension(conn): Extension<DatabaseConnection>,
+) -> impl axum::response::IntoResponse {
+    if let Some(cached) = shared::MemoryCache::get("discovery:llms_txt") {
+        return axum::response::Response::builder()
+            .header("Content-Type", "text/plain; charset=utf-8")
+            .header("Cache-Control", "public, max-age=1800")
+            .body(cached)
+            .unwrap();
+    }
+
+    use articles::service::ArticleService;
+    use portfolio::service::PortfolioService;
+
+    let cfg = config::SiteConfig::load();
+    let base_url = cfg.site_url.trim_end_matches('/');
+    let articles = ArticleService::new(conn.clone())
+        .get_all_articles()
+        .await
+        .unwrap_or_default();
+    let projects = PortfolioService::new(conn.clone())
+        .get_all_projects()
+        .await
+        .unwrap_or_default();
+    let all_books = load_all_books(conn).await;
+
+    let mut out = format!(
+        "# {}
+
+> {}
+
+Author: {} ({})
+Website: {}
+OpenAPI: {}/api/v1/openapi.json
+
+## Projects
+",
+        cfg.title, cfg.tagline, cfg.author, cfg.role, base_url, base_url
+    );
+    for p in projects.iter().take(20) {
+        out.push_str(&format!("- [{}]({}/projects/{}): {}
+", p.title, base_url, p.slug, p.description));
+    }
+    out.push_str("
+## Books
+");
+    for b in all_books.iter().take(20) {
+        out.push_str(&format!(
+            "- [{}]({}/books/{}): {}
+",
+            b.title,
+            base_url,
+            b.slug,
+            b.description.as_deref().unwrap_or("")
+        ));
+    }
+    out.push_str("
+## Articles
+");
+    for a in articles.iter().take(30) {
+        out.push_str(&format!(
+            "- [{}]({}/articles/{}): {}
+",
+            a.title,
+            base_url,
+            a.slug,
+            a.description.as_deref().unwrap_or("")
+        ));
+    }
+
+    shared::MemoryCache::insert("discovery:llms_txt".to_string(), out.clone());
+
+    axum::response::Response::builder()
+        .header("Content-Type", "text/plain; charset=utf-8")
+        .header("Cache-Control", "public, max-age=1800")
+        .body(out)
+        .unwrap()
+}
+
+pub async fn humans_txt_handler() -> impl axum::response::IntoResponse {
+    let cfg = config::SiteConfig::load();
+    let body = format!(
+        "/* TEAM */
+Author: {}
+Role: {}
+Contact: {}
+GitHub: {}
+
+/* SITE */
+Stack: Rust, Leptos SSR, Axum, Stoolap MVCC, Tantivy
+",
+        cfg.author, cfg.role, cfg.email, cfg.github_url
+    );
+    axum::response::Response::builder()
+        .header("Content-Type", "text/plain; charset=utf-8")
+        .header("Cache-Control", "public, max-age=86400")
+        .body(body)
+        .unwrap()
+}
+
+pub async fn security_txt_handler() -> impl axum::response::IntoResponse {
+    let cfg = config::SiteConfig::load();
+    let base_url = cfg.site_url.trim_end_matches('/');
+    let body = format!(
+        "Contact: mailto:{}
+Canonical: {}/.well-known/security.txt
+Preferred-Languages: en
+",
+        cfg.email, base_url
+    );
+    axum::response::Response::builder()
+        .header("Content-Type", "text/plain; charset=utf-8")
+        .header("Cache-Control", "public, max-age=86400")
+        .body(body)
+        .unwrap()
+}
+
 #[derive(Deserialize)]
 pub struct OgParams {
     pub title: Option<String>,
@@ -989,6 +1107,52 @@ pub async fn api_v1_books_handler(
     json_with_etag(&headers, serde_json::to_string(&json_books).unwrap_or_default())
 }
 
+
+pub async fn api_v1_profile_handler(
+    headers: axum::http::HeaderMap,
+) -> AxumResponse {
+    let cfg = config::SiteConfig::load();
+    let body = serde_json::json!({
+        "title": cfg.title,
+        "short_name": cfg.short_name,
+        "tagline": cfg.tagline,
+        "author": cfg.author,
+        "handle": cfg.handle,
+        "role": cfg.role,
+        "bio": cfg.bio,
+        "site_url": cfg.site_url,
+        "github_url": cfg.github_url,
+        "linkedin_url": cfg.linkedin_url,
+        "twitter_url": cfg.twitter_url,
+        "twitter_handle": cfg.twitter_handle,
+    });
+    json_with_etag(&headers, body.to_string())
+}
+
+pub async fn api_v1_timeline_handler(
+    headers: axum::http::HeaderMap,
+    Extension(conn): Extension<database::DatabaseConnection>,
+) -> AxumResponse {
+    use database::repositories::PortfolioRepository;
+    let repo = PortfolioRepository::new(conn);
+    let items = repo.get_timeline_items().await.unwrap_or_default();
+    let json_items: Vec<serde_json::Value> = items
+        .into_iter()
+        .map(|t| {
+            serde_json::json!({
+                "id": t.id.to_string(),
+                "type": t.item_type,
+                "title": t.title,
+                "organization": t.organization,
+                "period": t.period,
+                "description": t.description,
+                "order": t.order_index,
+            })
+        })
+        .collect();
+    json_with_etag(&headers, serde_json::to_string(&json_items).unwrap_or_default())
+}
+
 pub async fn api_v1_skills_handler(
     headers: axum::http::HeaderMap,
     Extension(conn): Extension<database::DatabaseConnection>,
@@ -1329,6 +1493,18 @@ pub async fn api_v1_openapi_handler() -> impl axum::response::IntoResponse {
                 "get": {
                     "summary": "List technical books and guides",
                     "responses": { "200": { "description": "JSON array of books" } }
+                }
+            },
+            "/api/v1/profile": {
+                "get": {
+                    "summary": "Get public developer profile and social metadata",
+                    "responses": { "200": { "description": "Site profile JSON" } }
+                }
+            },
+            "/api/v1/timeline": {
+                "get": {
+                    "summary": "List experience and education timeline items",
+                    "responses": { "200": { "description": "JSON array of timeline entries" } }
                 }
             },
             "/api/v1/skills": {
