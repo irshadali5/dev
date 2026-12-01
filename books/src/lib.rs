@@ -4,15 +4,70 @@ pub mod service;
 pub use models::*;
 pub use service::*;
 
+use regex::Regex;
+use std::sync::OnceLock;
+
+struct HtmlToMdRegexes {
+    pre: Regex,
+    headings: Vec<(Regex, &'static str)>,
+    link: Regex,
+    inline: Vec<(Regex, &'static str)>,
+    strip_tags: Regex,
+}
+
+static HTML_TO_MD_RE: OnceLock<HtmlToMdRegexes> = OnceLock::new();
+
+fn regexes() -> &'static HtmlToMdRegexes {
+    HTML_TO_MD_RE.get_or_init(|| {
+        let pre = Regex::new(
+            r#"(?is)<pre[^>]*>\s*<code(?:\s+class="language-([^"]*)")?[^>]*>(.*?)</code>\s*</pre>"#,
+        )
+        .expect("valid pre regex");
+
+        let headings = [("h1", "# "), ("h2", "## "), ("h3", "### "), ("h4", "#### ")]
+            .into_iter()
+            .map(|(tag, prefix)| {
+                let re = Regex::new(&format!(r#"(?is)<{tag}[^>]*>(.*?)</{tag}>"#))
+                    .expect("valid heading regex");
+                (re, prefix)
+            })
+            .collect();
+
+        let link = Regex::new(r#"(?is)<a\s+[^>]*href="([^"]*)"[^>]*>(.*?)</a>"#)
+            .expect("valid link regex");
+
+        let inline = [
+            (r#"(?is)<code[^>]*>(.*?)</code>"#, "`$1`"),
+            (r#"(?is)<(?:strong|b)[^>]*>(.*?)</(?:strong|b)>"#, "**$1**"),
+            (r#"(?is)<(?:em|i)[^>]*>(.*?)</(?:em|i)>"#, "*$1*"),
+            (r#"(?is)<li[^>]*>(.*?)</li>"#, "- $1\n"),
+            (r#"(?is)<p[^>]*>(.*?)</p>"#, "$1\n\n"),
+            (r#"(?is)<br\s*/?>"#, "\n"),
+        ]
+        .into_iter()
+        .map(|(pat, rep)| (Regex::new(pat).expect("valid inline regex"), rep))
+        .collect();
+
+        let strip_tags = Regex::new(r#"(?is)<[^>]+>"#).expect("valid strip_tags regex");
+
+        HtmlToMdRegexes {
+            pre,
+            headings,
+            link,
+            inline,
+            strip_tags,
+        }
+    })
+}
+
 /// Pure-Rust HTML to GitHub-Flavored Markdown converter used by offline book importers.
 pub fn html_to_markdown(html: &str) -> String {
-    use regex::Regex;
-
+    let re = regexes();
     let mut out = html.to_string();
 
     // Preformatted code blocks first
-    let pre_re = Regex::new(r#"(?is)<pre[^>]*>\s*<code(?:\s+class="language-([^"]*)")?[^>]*>(.*?)</code>\s*</pre>"#).unwrap();
-    out = pre_re
+    out = re
+        .pre
         .replace_all(&out, |caps: &regex::Captures| {
             let lang = caps.get(1).map(|m| m.as_str()).unwrap_or("");
             let code = unescape_html(caps.get(2).map(|m| m.as_str()).unwrap_or(""));
@@ -21,9 +76,8 @@ pub fn html_to_markdown(html: &str) -> String {
         .into_owned();
 
     // Headings
-    for (tag, prefix) in [("h1", "# "), ("h2", "## "), ("h3", "### "), ("h4", "#### ")] {
-        let re = Regex::new(&format!(r#"(?is)<{tag}[^>]*>(.*?)</{tag}>"#)).unwrap();
-        out = re
+    for (heading_re, prefix) in &re.headings {
+        out = heading_re
             .replace_all(&out, |caps: &regex::Captures| {
                 format!("\n{prefix}{}\n\n", caps[1].trim())
             })
@@ -31,29 +85,20 @@ pub fn html_to_markdown(html: &str) -> String {
     }
 
     // Links
-    let link_re = Regex::new(r#"(?is)<a\s+[^>]*href="([^"]*)"[^>]*>(.*?)</a>"#).unwrap();
-    out = link_re
+    out = re
+        .link
         .replace_all(&out, |caps: &regex::Captures| {
             format!("[{}]({})", caps[2].trim(), &caps[1])
         })
         .into_owned();
 
     // Inline formatting & lists
-    for (pat, rep) in [
-        (r#"(?is)<code[^>]*>(.*?)</code>"#, "`$1`"),
-        (r#"(?is)<(?:strong|b)[^>]*>(.*?)</(?:strong|b)>"#, "**$1**"),
-        (r#"(?is)<(?:em|i)[^>]*>(.*?)</(?:em|i)>"#, "*$1*"),
-        (r#"(?is)<li[^>]*>(.*?)</li>"#, "- $1\n"),
-        (r#"(?is)<p[^>]*>(.*?)</p>"#, "$1\n\n"),
-        (r#"(?is)<br\s*/?>"#, "\n"),
-    ] {
-        let re = Regex::new(pat).unwrap();
-        out = re.replace_all(&out, rep).into_owned();
+    for (inline_re, rep) in &re.inline {
+        out = inline_re.replace_all(&out, *rep).into_owned();
     }
 
     // Strip any remaining HTML tags
-    let tag_re = Regex::new(r#"(?is)<[^>]+>"#).unwrap();
-    out = tag_re.replace_all(&out, "").into_owned();
+    out = re.strip_tags.replace_all(&out, "").into_owned();
 
     unescape_html(&out).trim().to_string()
 }
