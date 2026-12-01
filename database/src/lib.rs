@@ -186,7 +186,8 @@ fn init_schema(
             created_at TEXT NOT NULL
         )",
         "CREATE TABLE IF NOT EXISTS webauthn_credentials (
-            id TEXT PRIMARY KEY,
+            row_id INTEGER PRIMARY KEY AUTO_INCREMENT,
+            id TEXT NOT NULL,
             user_id TEXT NOT NULL,
             credential_id TEXT NOT NULL,
             passkey_json TEXT NOT NULL,
