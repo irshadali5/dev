@@ -1131,8 +1131,36 @@ pub fn AdminMessages() -> impl IntoView {
     );
     let subs_res = create_resource(
         move || subs_version.get(),
-        |_| async move { api::get_newsletter_subscribers().await.unwrap_or_default() },
+        |_| async move { api::get_all_newsletter_subscribers().await.unwrap_or_default() },
     );
+
+    // Comments CRUD signals
+    let (edit_comment_id, set_edit_comment_id) = create_signal(Option::<String>::None);
+    let (comment_slug_in, set_comment_slug_in) = create_signal(String::new());
+    let (comment_author_in, set_comment_author_in) = create_signal(String::new());
+    let (comment_email_in, set_comment_email_in) = create_signal(String::new());
+    let (comment_body_in, set_comment_body_in) = create_signal(String::new());
+    let (comment_approved_in, set_comment_approved_in) = create_signal(true);
+
+    let reset_comment_form = move || {
+        set_edit_comment_id.set(None);
+        set_comment_slug_in.set(String::new());
+        set_comment_author_in.set(String::new());
+        set_comment_email_in.set(String::new());
+        set_comment_body_in.set(String::new());
+        set_comment_approved_in.set(true);
+    };
+
+    // Subscribers CRUD signals
+    let (edit_sub_id, set_edit_sub_id) = create_signal(Option::<String>::None);
+    let (sub_email_in, set_sub_email_in) = create_signal(String::new());
+    let (sub_active_in, set_sub_active_in) = create_signal(true);
+
+    let reset_sub_form = move || {
+        set_edit_sub_id.set(None);
+        set_sub_email_in.set(String::new());
+        set_sub_active_in.set(true);
+    };
     let campaign_action = create_server_action::<api::SendNewsletterCampaign>();
     let (comments_version, set_comments_version) = create_signal(0u32);
     let comments_res = create_resource(
@@ -1261,7 +1289,93 @@ pub fn AdminMessages() -> impl IntoView {
                 </div>
             </div>
 
-            <h2 class="admin-card-title" style="margin-top: 2.5rem; margin-bottom: 1rem;">"Article Comment Moderation"</h2>
+            <h2 class="admin-card-title" style="margin-top: 2.5rem; margin-bottom: 1rem;">"Article Comments (CRUD)"</h2>
+            <div class="admin-card glass-panel" style="margin-bottom: 1.5rem;">
+                <h3 class="admin-card-title" style="font-size: 1rem;">
+                    {move || if edit_comment_id.get().is_some() { "Update Comment" } else { "Create Comment / Admin Reply" }}
+                </h3>
+                <form
+                    class="auth-form"
+                    on:submit=move |ev: web_sys::SubmitEvent| {
+                        ev.prevent_default();
+                        let slug = comment_slug_in.get_untracked();
+                        let author = comment_author_in.get_untracked();
+                        let email = comment_email_in.get_untracked();
+                        let body = comment_body_in.get_untracked();
+                        let approved = comment_approved_in.get_untracked();
+                        if let Some(cid) = edit_comment_id.get_untracked() {
+                            spawn_local(async move {
+                                if api::update_admin_comment(cid, author, body, approved).await.is_ok() {
+                                    set_comments_version.update(|v| *v += 1);
+                                }
+                            });
+                        } else {
+                            spawn_local(async move {
+                                if api::create_admin_comment(slug, author, email, body, approved).await.is_ok() {
+                                    set_comments_version.update(|v| *v += 1);
+                                }
+                            });
+                        }
+                        reset_comment_form();
+                    }
+                >
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0.75rem; margin-bottom: 0.75rem;">
+                        <Show when=move || edit_comment_id.get().is_none()>
+                            <input
+                                type="text"
+                                class="form-input font-mono"
+                                placeholder="Article slug (e.g. rust-ownership)"
+                                required=true
+                                prop:value=comment_slug_in
+                                on:input=move |ev| set_comment_slug_in.set(event_target_value(&ev))
+                            />
+                        </Show>
+                        <input
+                            type="text"
+                            class="form-input"
+                            placeholder="Author name"
+                            required=true
+                            prop:value=comment_author_in
+                            on:input=move |ev| set_comment_author_in.set(event_target_value(&ev))
+                        />
+                        <Show when=move || edit_comment_id.get().is_none()>
+                            <input
+                                type="email"
+                                class="form-input"
+                                placeholder="Author email (optional)"
+                                prop:value=comment_email_in
+                                on:input=move |ev| set_comment_email_in.set(event_target_value(&ev))
+                            />
+                        </Show>
+                    </div>
+                    <textarea
+                        class="form-input"
+                        rows="3"
+                        placeholder="Comment body..."
+                        required=true
+                        style="margin-bottom: 0.75rem;"
+                        prop:value=comment_body_in
+                        on:input=move |ev| set_comment_body_in.set(event_target_value(&ev))
+                    ></textarea>
+                    <div style="display: flex; align-items: center; gap: 1rem; flex-wrap: wrap;">
+                        <label style="display: inline-flex; align-items: center; gap: 0.45rem; font-size: 0.875rem; color: var(--text-secondary);">
+                            <input
+                                type="checkbox"
+                                prop:checked=comment_approved_in
+                                on:change=move |ev| set_comment_approved_in.set(event_target_checked(&ev))
+                            />
+                            "Approved (Visible)"
+                        </label>
+                        <button type="submit" class="glass-button btn-primary">
+                            {move || if edit_comment_id.get().is_some() { "Save Comment" } else { "Post Comment" }}
+                        </button>
+                        {move || edit_comment_id.get().is_some().then(|| view! {
+                            <button type="button" class="btn btn-secondary" on:click=move |_| reset_comment_form()>"Cancel"</button>
+                        })}
+                    </div>
+                </form>
+            </div>
+
             <div class="admin-card glass-panel">
                 <div class="table-responsive">
                     <table class="admin-table">
@@ -1279,7 +1393,13 @@ pub fn AdminMessages() -> impl IntoView {
                                     view! { <tr><td colspan="6" class="text-muted" style="padding: 1.5rem; text-align: center;">"No comments submitted yet."</td></tr> }.into_view()
                                 } else {
                                     items.into_iter().map(|c| {
-                                        let id_approve = c.id.clone();
+                                        let id_edit = c.id.clone();
+                                        let slug_edit = c.article_slug.clone();
+                                        let author_edit = c.author_name.clone();
+                                        let body_edit = c.body.clone();
+                                        let id_toggle = c.id.clone();
+                                        let author_toggle = c.author_name.clone();
+                                        let body_toggle = c.body.clone();
                                         let id_delete = c.id.clone();
                                         let is_approved = c.approved;
                                         view! {
@@ -1299,23 +1419,35 @@ pub fn AdminMessages() -> impl IntoView {
                                                 </td>
                                                 <td class="table-td" style="white-space: nowrap;">
                                                     <div style="display: flex; gap: 0.5rem;">
-                                                        {(!is_approved).then(|| view! {
-                                                            <button
-                                                                type="button"
-                                                                class="glass-button btn-sm"
-                                                                on:click=move |_| {
-                                                                    let cid = id_approve.clone();
-                                                                    spawn_local(async move {
-                                                                        if api::approve_comment(cid).await.is_ok() {
-                                                                            set_comments_version.update(|v| *v += 1);
-                                                                        }
-                                                                    });
-                                                                }
-                                                            >"Approve"</button>
-                                                        })}
                                                         <button
                                                             type="button"
-                                                            class="glass-button btn-sm"
+                                                            class="text-link"
+                                                            on:click=move |_| {
+                                                                set_edit_comment_id.set(Some(id_edit.clone()));
+                                                                set_comment_slug_in.set(slug_edit.clone());
+                                                                set_comment_author_in.set(author_edit.clone());
+                                                                set_comment_body_in.set(body_edit.clone());
+                                                                set_comment_approved_in.set(is_approved);
+                                                            }
+                                                        >"Edit"</button>
+                                                        <button
+                                                            type="button"
+                                                            class="text-link"
+                                                            on:click=move |_| {
+                                                                let cid = id_toggle.clone();
+                                                                let au = author_toggle.clone();
+                                                                let bd = body_toggle.clone();
+                                                                spawn_local(async move {
+                                                                    if api::update_admin_comment(cid, au, bd, !is_approved).await.is_ok() {
+                                                                        set_comments_version.update(|v| *v += 1);
+                                                                    }
+                                                                });
+                                                            }
+                                                        >{if is_approved { "Unapprove" } else { "Approve" }}</button>
+                                                        <button
+                                                            type="button"
+                                                            class="text-link"
+                                                            style="color: var(--color-danger, #f87171);"
                                                             on:click=move |_| {
                                                                 let cid = id_delete.clone();
                                                                 spawn_local(async move {
@@ -1337,22 +1469,84 @@ pub fn AdminMessages() -> impl IntoView {
                 </div>
             </div>
 
-            <h2 class="admin-card-title" style="margin-top: 2.5rem; margin-bottom: 1rem;">"Active Newsletter Subscribers"</h2>
+            <h2 class="admin-card-title" style="margin-top: 2.5rem; margin-bottom: 1rem;">"Newsletter Subscribers (CRUD)"</h2>
+            <div class="admin-card glass-panel" style="margin-bottom: 1.5rem;">
+                <h3 class="admin-card-title" style="font-size: 1rem;">
+                    {move || if edit_sub_id.get().is_some() { "Update Subscriber" } else { "Add Subscriber" }}
+                </h3>
+                <form
+                    class="auth-form"
+                    style="display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center;"
+                    on:submit=move |ev: web_sys::SubmitEvent| {
+                        ev.prevent_default();
+                        let email = sub_email_in.get_untracked();
+                        let active = sub_active_in.get_untracked();
+                        if let Some(sid) = edit_sub_id.get_untracked() {
+                            spawn_local(async move {
+                                if api::admin_update_subscriber(sid, email, active).await.is_ok() {
+                                    set_subs_version.update(|v| *v += 1);
+                                }
+                            });
+                        } else {
+                            spawn_local(async move {
+                                if api::admin_create_subscriber(email).await.is_ok() {
+                                    set_subs_version.update(|v| *v += 1);
+                                }
+                            });
+                        }
+                        reset_sub_form();
+                    }
+                >
+                    <input
+                        type="email"
+                        class="form-input"
+                        style="flex: 1; min-width: 240px;"
+                        placeholder="subscriber@example.com"
+                        required=true
+                        prop:value=sub_email_in
+                        on:input=move |ev| set_sub_email_in.set(event_target_value(&ev))
+                    />
+                    <Show when=move || edit_sub_id.get().is_some()>
+                        <label style="display: inline-flex; align-items: center; gap: 0.45rem; font-size: 0.875rem; color: var(--text-secondary);">
+                            <input
+                                type="checkbox"
+                                prop:checked=sub_active_in
+                                on:change=move |ev| set_sub_active_in.set(event_target_checked(&ev))
+                            />
+                            "Active"
+                        </label>
+                    </Show>
+                    <button type="submit" class="glass-button btn-primary">
+                        {move || if edit_sub_id.get().is_some() { "Update" } else { "Add Subscriber" }}
+                    </button>
+                    {move || edit_sub_id.get().is_some().then(|| view! {
+                        <button type="button" class="btn btn-secondary" on:click=move |_| reset_sub_form()>"Cancel"</button>
+                    })}
+                </form>
+            </div>
+
             <div class="admin-card glass-panel">
                 <div class="table-responsive">
                     <table class="admin-table">
                         <tr class="table-header-row">
                             <th class="table-th">"Subscribed"</th>
                             <th class="table-th">"Email"</th>
+                            <th class="table-th">"Status"</th>
                             <th class="table-th">"Actions"</th>
                         </tr>
-                        <Suspense fallback=move || view! { <tr><td colspan="3">"Loading subscribers..."</td></tr> }>
+                        <Suspense fallback=move || view! { <tr><td colspan="4">"Loading subscribers..."</td></tr> }>
                             {move || subs_res.get().map(|items| {
                                 if items.is_empty() {
-                                    view! { <tr><td colspan="3" class="text-muted" style="padding: 1.5rem; text-align: center;">"No active subscribers yet."</td></tr> }.into_view()
+                                    view! { <tr><td colspan="4" class="text-muted" style="padding: 1.5rem; text-align: center;">"No subscribers yet."</td></tr> }.into_view()
                                 } else {
                                     items.into_iter().map(|sub| {
-                                        let email_rm = sub.email.clone();
+                                        let sid = sub.id.to_string();
+                                        let sid_edit = sid.clone();
+                                        let email_edit = sub.email.clone();
+                                        let sid_toggle = sid.clone();
+                                        let email_toggle = sub.email.clone();
+                                        let sid_del = sid.clone();
+                                        let active = sub.is_active;
                                         view! {
                                             <tr class="table-row">
                                                 <td class="table-td text-muted font-mono" style="white-space: nowrap; font-size: 0.85rem;">
@@ -1360,18 +1554,48 @@ pub fn AdminMessages() -> impl IntoView {
                                                 </td>
                                                 <td class="table-td font-mono">{sub.email}</td>
                                                 <td class="table-td">
+                                                    {if active {
+                                                        view! { <span class="status-badge success">"Active"</span> }.into_view()
+                                                    } else {
+                                                        view! { <span class="status-badge warning">"Inactive"</span> }.into_view()
+                                                    }}
+                                                </td>
+                                                <td class="table-td" style="display: flex; gap: 0.65rem; align-items: center;">
                                                     <button
                                                         type="button"
-                                                        class="glass-button btn-sm"
+                                                        class="text-link"
                                                         on:click=move |_| {
-                                                            let em = email_rm.clone();
+                                                            set_edit_sub_id.set(Some(sid_edit.clone()));
+                                                            set_sub_email_in.set(email_edit.clone());
+                                                            set_sub_active_in.set(active);
+                                                        }
+                                                    >"Edit"</button>
+                                                    <button
+                                                        type="button"
+                                                        class="text-link"
+                                                        on:click=move |_| {
+                                                            let id = sid_toggle.clone();
+                                                            let em = email_toggle.clone();
                                                             spawn_local(async move {
-                                                                if api::remove_newsletter_subscriber(em).await.is_ok() {
+                                                                if api::admin_update_subscriber(id, em, !active).await.is_ok() {
                                                                     set_subs_version.update(|v| *v += 1);
                                                                 }
                                                             });
                                                         }
-                                                    >"Unsubscribe"</button>
+                                                    >{if active { "Deactivate" } else { "Activate" }}</button>
+                                                    <button
+                                                        type="button"
+                                                        class="text-link"
+                                                        style="color: var(--color-danger, #f87171);"
+                                                        on:click=move |_| {
+                                                            let id = sid_del.clone();
+                                                            spawn_local(async move {
+                                                                if api::admin_delete_subscriber(id).await.is_ok() {
+                                                                    set_subs_version.update(|v| *v += 1);
+                                                                }
+                                                            });
+                                                        }
+                                                    >"Delete"</button>
                                                 </td>
                                             </tr>
                                         }
