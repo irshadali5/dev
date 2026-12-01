@@ -146,14 +146,18 @@ async fn main() {
             "/healthz",
             axum::routing::get({
                 let conn = conn.clone();
-                move || server::health_check_handler(axum::extract::State(conn.clone()))
+                move |uri: axum::http::Uri, headers: axum::http::HeaderMap| {
+                    server::health_check_handler(uri, headers, axum::extract::State(conn.clone()))
+                }
             }),
         )
         .route(
             "/readyz",
             axum::routing::get({
                 let conn = conn.clone();
-                move || server::readiness_check_handler(axum::extract::State(conn.clone()))
+                move |uri: axum::http::Uri, headers: axum::http::HeaderMap| {
+                    server::readiness_check_handler(uri, headers, axum::extract::State(conn.clone()))
+                }
             }),
         )
         .route(
@@ -167,6 +171,10 @@ async fn main() {
         .route(
             "/api/v1/articles/:slug",
             axum::routing::get(server::api_v1_article_detail_handler),
+        )
+        .route(
+            "/api/v1/articles/:slug/comments",
+            axum::routing::get(server::api_v1_article_comments_handler),
         )
         .route("/api/v1/projects", axum::routing::get(server::api_v1_projects_handler))
         .route(
@@ -188,10 +196,12 @@ async fn main() {
         .route("/api/v1/tags", axum::routing::get(server::api_v1_tags_handler))
         .route("/api/v1/search", axum::routing::get(server::api_v1_search_handler))
         .route("/api/v1/stats", axum::routing::get(server::api_v1_stats_handler))
+        .route("/api/v1/uses", axum::routing::get(server::api_v1_uses_handler))
         .route(
             "/api/v1/openapi.json",
             axum::routing::get(server::api_v1_openapi_handler),
         )
+        .route("/api/v1/*any", axum::routing::any(server::api_v1_not_found_handler))
         .nest_service(
             "/pkg",
             tower_http::services::ServeDir::new(format!("{}/pkg", leptos_options.site_root)),
