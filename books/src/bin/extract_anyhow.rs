@@ -32,7 +32,7 @@ fn main() {
         eprintln!("Failed to read {source_path}: {e}\nUsage: extract_anyhow [source_index.html] [dest_dir]");
         std::process::exit(1);
     });
-    fs::create_dir_all(dest_dir).unwrap();
+    fs::create_dir_all(&dest_dir).unwrap();
 
     let parts: Vec<&str> = source.split("<div id=\"s-").collect();
     
