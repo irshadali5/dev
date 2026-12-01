@@ -7,6 +7,7 @@ pub fn ToolsPage() -> impl IntoView {
     let (avg_latency_ms, set_avg_latency_ms) = create_signal(5.0f64);
     let (sla_pct, set_sla_pct) = create_signal(99.95f64);
     let (mb_per_sec, set_mb_per_sec) = create_signal(125.0f64);
+    let (raft_nodes, set_raft_nodes) = create_signal(5u32);
 
     let format_duration = |secs: f64| -> String {
         if secs < 60.0 {
@@ -275,6 +276,67 @@ pub fn ToolsPage() -> impl IntoView {
                         <span style="display: block; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-tertiary);">"Monthly Volume (30d)"</span>
                         <span style="font-size: 1.35rem; font-weight: 700; color: var(--text-main); font-family: var(--font-mono);">
                             {move || format!("{:.1} TB/mo", mb_per_sec.get() * 86.4 * 30.0 / 1000.0)}
+                        </span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="glass-panel" style="padding: 2rem; margin-top: 2.5rem; border-radius: var(--radius-lg);">
+                <div class="section-header" style="text-align: left; margin-bottom: 1.5rem;">
+                    <span class="section-label">"Distributed Consensus"</span>
+                    <h2 style="font-size: 1.25rem; font-weight: 700; color: var(--text-main); margin-bottom: 0.25rem;">
+                        "🏛️ Raft Cluster Quorum & Fault Tolerance Planner"
+                    </h2>
+                    <p style="font-size: 0.9rem; color: var(--text-secondary); margin: 0;">
+                        "Size a Raft/Paxos consensus cluster to inspect strict majority quorum, maximum simultaneous node failures tolerated, and even-node split-brain risks."
+                    </p>
+                </div>
+
+                <div style="margin-bottom: 1.5rem;">
+                    <label style="display: block; font-weight: 600; font-size: 0.85rem; margin-bottom: 0.5rem; color: var(--text-secondary);">
+                        "Cluster Size (N voting nodes): " <span style="color: var(--accent); font-weight: bold;">{move || raft_nodes.get()}</span>
+                    </label>
+                    <input
+                        type="range"
+                        min="1"
+                        max="15"
+                        step="1"
+                        style="width: 100%;"
+                        prop:value=raft_nodes
+                        on:input=move |ev| {
+                            if let Ok(val) = event_target_value(&ev).parse::<u32>() {
+                                set_raft_nodes.set(val);
+                            }
+                        }
+                    />
+                </div>
+
+                <div style="background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.3); border-radius: var(--radius-md); padding: 1.5rem; display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; text-align: center;">
+                    <div>
+                        <span style="display: block; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-tertiary);">"Write/Read Quorum"</span>
+                        <span style="font-size: 1.5rem; font-weight: 800; color: #f59e0b; font-family: var(--font-mono);">
+                            {move || format!("{}/{}", raft_nodes.get() / 2 + 1, raft_nodes.get())}
+                        </span>
+                    </div>
+                    <div>
+                        <span style="display: block; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-tertiary);">"Tolerated Failures"</span>
+                        <span style="font-size: 1.5rem; font-weight: 800; color: var(--text-main); font-family: var(--font-mono);">
+                            {move || format!("{} node(s)", raft_nodes.get().saturating_sub(1) / 2)}
+                        </span>
+                    </div>
+                    <div>
+                        <span style="display: block; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-tertiary);">"Topology Health"</span>
+                        <span style="font-size: 1rem; font-weight: 600; color: var(--text-main);">
+                            {move || {
+                                let n = raft_nodes.get();
+                                if n == 1 {
+                                    "⚠️ Single Point of Failure"
+                                } else if n % 2 == 0 {
+                                    "⚠️ Even Count (Use N-1 or N+1)"
+                                } else {
+                                    "✅ Optimal Odd Quorum"
+                                }
+                            }}
                         </span>
                     </div>
                 </div>
