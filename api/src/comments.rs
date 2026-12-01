@@ -99,10 +99,13 @@ pub async fn approve_comment(id: String) -> Result<(), ServerFnError> {
         verify_admin().await?;
         use database::repositories::CommentRepository;
         let conn = expect_context::<database::DatabaseConnection>();
-        let repo = CommentRepository::new(conn);
+        let repo = CommentRepository::new(conn.clone());
         repo.approve_comment(&id)
             .await
-            .map_err(|e| ServerFnError::new(e.to_string()))
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let audit = database::repositories::AuditRepository::new(conn);
+        let _ = audit.record_event("approve_comment", &id, "success").await;
+        Ok(())
     }
     #[cfg(not(feature = "ssr"))]
     {
@@ -118,10 +121,13 @@ pub async fn delete_comment(id: String) -> Result<(), ServerFnError> {
         verify_admin().await?;
         use database::repositories::CommentRepository;
         let conn = expect_context::<database::DatabaseConnection>();
-        let repo = CommentRepository::new(conn);
+        let repo = CommentRepository::new(conn.clone());
         repo.delete_comment(&id)
             .await
-            .map_err(|e| ServerFnError::new(e.to_string()))
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let audit = database::repositories::AuditRepository::new(conn);
+        let _ = audit.record_event("delete_comment", &id, "success").await;
+        Ok(())
     }
     #[cfg(not(feature = "ssr"))]
     {
