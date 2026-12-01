@@ -126,7 +126,7 @@ pub fn BookIndexPage() -> impl IntoView {
                             <div class="glass-panel" style="padding: 2.5rem; text-align: center;">
                                 <h2>"Book Not Found"</h2>
                                 <p class="text-muted">"We couldn't locate a manifest for this book."</p>
-                                <A href="/books" class="btn btn-primary" style="margin-top: 1rem;">"Browse All Books"</A>
+                                <A href="/books" class="btn btn-primary" attr:style="margin-top: 1rem;">"Browse All Books"</A>
                             </div>
                         }.into_view(),
                         None => view! { <div></div> }.into_view(),
