@@ -7,8 +7,6 @@
 #
 # Local development domain (Kiri auto-DNS):
 #   http://web.kiri.localhost:3000
-#
-version: '3.8'
 
 services:
   web:
@@ -19,11 +17,10 @@ services:
     environment:
       - LEPTOS_SITE_ADDR=0.0.0.0:3000
       - LEPTOS_SITE_ROOT=/app/site
-      - DATABASE_URL=sqlite:/app/data/dev_site.db
+      - STOOLAP_DB_PATH=/app/data/dev_site.stoolap
     volumes:
       - ./content:/app/content
       - ./data:/app/data
-      - ./dev_site.db:/app/data/dev_site.db
 
   # Pingap: Pure Rust reverse proxy & API gateway (Cloudflare Pingora engine)
   proxy:
