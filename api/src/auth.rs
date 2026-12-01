@@ -117,9 +117,11 @@ pub async fn login(email: String, password: String) -> Result<bool, ServerFnErro
         let conn = expect_context::<database::DatabaseConnection>();
         let secret = get_jwt_secret();
         
+        let audit_repo = database::repositories::AuditRepository::new(conn.clone());
         let auth_service = AuthService::new(conn, secret);
         match auth_service.login(&email, &password).await {
             Ok(token) => {
+                let _ = audit_repo.record_event("login", &email, "success").await;
                 if let Some(resp_options) = use_context::<ResponseOptions>() {
                     let secure = cookie_secure_flag();
                     resp_options.insert_header(
@@ -133,6 +135,7 @@ pub async fn login(email: String, password: String) -> Result<bool, ServerFnErro
                 Ok(true)
             },
             Err(e) => {
+                let _ = audit_repo.record_event("login", &email, "failed").await;
                 Err(ServerFnError::new(e.to_string()))
             }
         }
@@ -190,6 +193,10 @@ pub async fn change_password(current_password: String, new_password: String) -> 
         repo.update_password_hash(user.id, &new_hash)
             .await
             .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let audit_repo = database::repositories::AuditRepository::new(
+            expect_context::<database::DatabaseConnection>(),
+        );
+        let _ = audit_repo.record_event("change_password", &user.email, "success").await;
         Ok(true)
     }
     #[cfg(not(feature = "ssr"))]
