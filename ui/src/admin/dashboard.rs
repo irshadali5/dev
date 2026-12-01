@@ -97,6 +97,7 @@ pub fn AdminDashboard() -> impl IntoView {
                         <li><A href="/admin/books" class="admin-nav-link" active_class="active">"Books"</A></li>
                         <li><A href="/admin/media" class="admin-nav-link" active_class="active">"Media"</A></li>
                         <li><A href="/admin/theme" class="admin-nav-link" active_class="active">"Theme & Colors"</A></li>
+                        <li><A href="/admin/users" class="admin-nav-link" active_class="active">"Users"</A></li>
                         <li><A href="/admin/settings" class="admin-nav-link" active_class="active">"Settings"</A></li>
                     </ul>
                 </nav>
@@ -664,6 +665,9 @@ pub fn AdminThemeStudio() -> impl IntoView {
     let (raw_ron, set_raw_ron) = create_signal(String::new());
     let (editing_mode, set_editing_mode) = create_signal("dark".to_string());
     let (loaded, set_loaded) = create_signal(false);
+    let (new_preset_id, set_new_preset_id) = create_signal(String::new());
+    let (new_preset_label, set_new_preset_label) = create_signal(String::new());
+    let (new_preset_desc, set_new_preset_desc) = create_signal(String::new());
 
     let theme_ctx = use_context::<Resource<(), domain::models::ThemeConfig>>();
 
@@ -858,7 +862,7 @@ pub fn AdminThemeStudio() -> impl IntoView {
                     }}
                 </div>
 
-                <div style="display: flex; align-items: center; gap: 1rem; flex-wrap: wrap;">
+                <div style="display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.25rem;">
                     <label class="form-label" style="margin: 0;">"Default Visitor Mode:"</label>
                     <button
                         type="button"
@@ -870,6 +874,75 @@ pub fn AdminThemeStudio() -> impl IntoView {
                         class=move || if config.get().default_mode == "light" { "btn btn-primary" } else { "btn btn-secondary" }
                         on:click=move |_| set_config.update(|c| c.default_mode = "light".to_string())
                     >"Light"</button>
+                    <button
+                        type="button"
+                        class="btn btn-secondary"
+                        style="margin-left: auto; color: var(--color-danger, #f87171);"
+                        disabled=move || config.get().presets.len() <= 1
+                        on:click=move |_| {
+                            set_config.update(|c| {
+                                if c.presets.len() > 1 {
+                                    let target = c.active_preset.clone();
+                                    c.presets.retain(|p| p.id != target);
+                                    if let Some(first) = c.presets.first() {
+                                        c.active_preset = first.id.clone();
+                                    }
+                                }
+                            });
+                        }
+                    >"Delete Active Preset"</button>
+                </div>
+
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0.75rem; padding-top: 1rem; border-top: 1px solid var(--border);">
+                    <input
+                        type="text"
+                        class="form-input font-mono"
+                        placeholder="New preset ID (e.g. midnight)"
+                        prop:value=new_preset_id
+                        on:input=move |ev| set_new_preset_id.set(event_target_value(&ev))
+                    />
+                    <input
+                        type="text"
+                        class="form-input"
+                        placeholder="Preset label (e.g. Midnight Blue)"
+                        prop:value=new_preset_label
+                        on:input=move |ev| set_new_preset_label.set(event_target_value(&ev))
+                    />
+                    <input
+                        type="text"
+                        class="form-input"
+                        placeholder="Short description"
+                        prop:value=new_preset_desc
+                        on:input=move |ev| set_new_preset_desc.set(event_target_value(&ev))
+                    />
+                    <button
+                        type="button"
+                        class="btn btn-secondary"
+                        on:click=move |_| {
+                            let id = new_preset_id.get_untracked().trim().to_lowercase();
+                            let label = new_preset_label.get_untracked().trim().to_string();
+                            let desc = new_preset_desc.get_untracked().trim().to_string();
+                            if !id.is_empty() && !label.is_empty() {
+                                set_config.update(|c| {
+                                    if !c.presets.iter().any(|p| p.id == id) {
+                                        let base = c.active_preset_ref().cloned()
+                                            .unwrap_or_else(|| domain::models::ThemeConfig::default().presets[0].clone());
+                                        c.presets.push(domain::models::ThemePreset {
+                                            id: id.clone(),
+                                            label,
+                                            description: if desc.is_empty() { "Custom RON color preset.".to_string() } else { desc },
+                                            light: base.light,
+                                            dark: base.dark,
+                                        });
+                                        c.active_preset = id;
+                                    }
+                                });
+                                set_new_preset_id.set(String::new());
+                                set_new_preset_label.set(String::new());
+                                set_new_preset_desc.set(String::new());
+                            }
+                        }
+                    >"+ Add Preset"</button>
                 </div>
             </div>
 
@@ -1011,6 +1084,238 @@ pub fn AdminThemeStudio() -> impl IntoView {
                     Ok(_) => view! { <p class="form-success mt-4">"content/theme.ron validated and saved."</p> }.into_view(),
                     Err(e) => view! { <p class="form-error mt-4">{e.to_string()}</p> }.into_view(),
                 })}
+            </div>
+        </div>
+    }
+}
+
+
+#[component]
+pub fn AdminUsers() -> impl IntoView {
+    let (users_ver, set_users_ver) = create_signal(0u32);
+    let (editing_id, set_editing_id) = create_signal(Option::<String>::None);
+    let (email_in, set_email_in) = create_signal(String::new());
+    let (role_in, set_role_in) = create_signal("admin".to_string());
+    let (password_in, set_password_in) = create_signal(String::new());
+    let (search_q, set_search_q) = create_signal(String::new());
+    let (feedback, set_feedback) = create_signal(Option::<Result<String, String>>::None);
+
+    let users_res = create_resource(move || users_ver.get(), |_| async move {
+        api::get_admin_users().await.unwrap_or_default()
+    });
+
+    let create_action = create_action(|(email, pw, role): &(String, String, String)| {
+        let e = email.clone();
+        let p = pw.clone();
+        let r = role.clone();
+        async move { api::create_admin_user(e, p, r).await }
+    });
+
+    let update_action = create_action(|(id, email, role, pw): &(String, String, String, Option<String>)| {
+        let i = id.clone();
+        let e = email.clone();
+        let r = role.clone();
+        let p = pw.clone();
+        async move { api::update_admin_user(i, e, r, p).await }
+    });
+
+    let delete_action = create_action(|id: &String| {
+        let i = id.clone();
+        async move { api::delete_admin_user(i).await }
+    });
+
+    let reset_form = move || {
+        set_editing_id.set(None);
+        set_email_in.set(String::new());
+        set_role_in.set("admin".to_string());
+        set_password_in.set(String::new());
+    };
+
+    create_effect(move |_| {
+        if let Some(res) = create_action.value().get() {
+            match res {
+                Ok(u) => {
+                    set_feedback.set(Some(Ok(format!("Created user {}.", u.email))));
+                    set_users_ver.update(|v| *v += 1);
+                    reset_form();
+                }
+                Err(e) => set_feedback.set(Some(Err(e.to_string()))),
+            }
+        }
+    });
+
+    create_effect(move |_| {
+        if let Some(res) = update_action.value().get() {
+            match res {
+                Ok(()) => {
+                    set_feedback.set(Some(Ok("User updated successfully.".to_string())));
+                    set_users_ver.update(|v| *v += 1);
+                    reset_form();
+                }
+                Err(e) => set_feedback.set(Some(Err(e.to_string()))),
+            }
+        }
+    });
+
+    create_effect(move |_| {
+        if let Some(res) = delete_action.value().get() {
+            match res {
+                Ok(()) => {
+                    set_feedback.set(Some(Ok("User deleted.".to_string())));
+                    set_users_ver.update(|v| *v += 1);
+                }
+                Err(e) => set_feedback.set(Some(Err(e.to_string()))),
+            }
+        }
+    });
+
+    let on_submit = move |ev: web_sys::SubmitEvent| {
+        ev.prevent_default();
+        let email = email_in.get_untracked();
+        let role = role_in.get_untracked();
+        let pw = password_in.get_untracked();
+        if let Some(id) = editing_id.get_untracked() {
+            let opt_pw = if pw.trim().is_empty() { None } else { Some(pw) };
+            update_action.dispatch((id, email, role, opt_pw));
+        } else {
+            create_action.dispatch((email, pw, role));
+        }
+    };
+
+    view! {
+        <div class="animate-in fade-in">
+            <h1 class="admin-page-title">"Users & Admin Accounts"</h1>
+
+            <div class="admin-card glass-panel" style="margin-bottom: 1.5rem;">
+                <h2 class="admin-card-title">
+                    {move || if editing_id.get().is_some() { "Update User Account" } else { "Create User Account" }}
+                </h2>
+                <form on:submit=on_submit class="auth-form">
+                    <div class="form-group" style="margin-bottom: 1rem;">
+                        <label class="form-label">"Email Address"</label>
+                        <input
+                            type="email"
+                            class="form-input"
+                            required=true
+                            placeholder="admin@example.com"
+                            prop:value=email_in
+                            on:input=move |ev| set_email_in.set(event_target_value(&ev))
+                        />
+                    </div>
+                    <div class="form-group" style="margin-bottom: 1rem;">
+                        <label class="form-label">"Role"</label>
+                        <select
+                            class="form-input"
+                            prop:value=role_in
+                            on:change=move |ev| set_role_in.set(event_target_value(&ev))
+                        >
+                            <option value="admin">"Admin (Full Access)"</option>
+                            <option value="editor">"Editor"</option>
+                            <option value="viewer">"Viewer"</option>
+                        </select>
+                    </div>
+                    <div class="form-group" style="margin-bottom: 1rem;">
+                        <label class="form-label">
+                            {move || if editing_id.get().is_some() {
+                                "New Password (leave blank to keep current)"
+                            } else {
+                                "Password (min 8 chars)"
+                            }}
+                        </label>
+                        <input
+                            type="password"
+                            class="form-input"
+                            required=move || editing_id.get().is_none()
+                            prop:value=password_in
+                            on:input=move |ev| set_password_in.set(event_target_value(&ev))
+                        />
+                    </div>
+                    <div style="display: flex; gap: 0.75rem;">
+                        <button type="submit" class="glass-button btn-primary">
+                            {move || if editing_id.get().is_some() { "Save Changes" } else { "Create User" }}
+                        </button>
+                        {move || editing_id.get().is_some().then(|| view! {
+                            <button type="button" class="btn btn-secondary" on:click=move |_| reset_form()>"Cancel"</button>
+                        })}
+                    </div>
+                </form>
+                {move || feedback.get().map(|res| match res {
+                    Ok(msg) => view! { <p class="form-success mt-4">{msg}</p> }.into_view(),
+                    Err(err) => view! { <p class="form-error mt-4">{err}</p> }.into_view(),
+                })}
+            </div>
+
+            <div class="admin-card glass-panel">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; gap: 0.75rem; flex-wrap: wrap;">
+                    <h2 class="admin-card-title" style="margin-bottom: 0;">"Existing Accounts"</h2>
+                    <input
+                        type="search"
+                        class="form-input"
+                        style="max-width: 260px;"
+                        placeholder="Filter by email or role..."
+                        prop:value=search_q
+                        on:input=move |ev| set_search_q.set(event_target_value(&ev))
+                    />
+                </div>
+                <div class="table-responsive">
+                    <table class="admin-table">
+                        <thead>
+                            <tr class="table-header-row">
+                                <th class="table-th">"Email"</th>
+                                <th class="table-th">"Role"</th>
+                                <th class="table-th">"Created"</th>
+                                <th class="table-th">"Actions"</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <Suspense fallback=move || view! { <tr><td colspan="4" class="table-td">"Loading users..."</td></tr> }>
+                                {move || users_res.get().map(|users| {
+                                    let q = search_q.get().trim().to_lowercase();
+                                    let filtered: Vec<_> = users.into_iter().filter(|u| {
+                                        q.is_empty() || u.email.to_lowercase().contains(&q) || u.role.to_lowercase().contains(&q)
+                                    }).collect();
+                                    if filtered.is_empty() {
+                                        view! { <tr><td colspan="4" class="table-td text-muted">"No matching users found."</td></tr> }.into_view()
+                                    } else {
+                                        filtered.into_iter().map(|u| {
+                                            let uid = u.id.to_string();
+                                            let eid = uid.clone();
+                                            let eemail = u.email.clone();
+                                            let erole = u.role.clone();
+                                            let did = uid.clone();
+                                            let badge_cls = if u.role == "admin" { "status-badge success" } else { "status-badge info" };
+                                            view! {
+                                                <tr class="table-row">
+                                                    <td class="table-td font-mono">{u.email}</td>
+                                                    <td class="table-td"><span class=badge_cls>{u.role}</span></td>
+                                                    <td class="table-td font-mono">{u.created_at.format("%Y-%m-%d").to_string()}</td>
+                                                    <td class="table-td" style="display: flex; gap: 0.75rem; align-items: center;">
+                                                        <button
+                                                            type="button"
+                                                            class="text-link"
+                                                            on:click=move |_| {
+                                                                set_editing_id.set(Some(eid.clone()));
+                                                                set_email_in.set(eemail.clone());
+                                                                set_role_in.set(erole.clone());
+                                                                set_password_in.set(String::new());
+                                                            }
+                                                        >"Edit"</button>
+                                                        <button
+                                                            type="button"
+                                                            class="text-link"
+                                                            style="color: var(--color-danger, #f87171);"
+                                                            on:click=move |_| delete_action.dispatch(did.clone())
+                                                        >"Delete"</button>
+                                                    </td>
+                                                </tr>
+                                            }
+                                        }).collect_view()
+                                    }
+                                })}
+                            </Suspense>
+                        </tbody>
+                    </table>
+                </div>
             </div>
         </div>
     }
