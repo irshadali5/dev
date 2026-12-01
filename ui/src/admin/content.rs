@@ -590,6 +590,12 @@ pub fn AdminArticles() -> impl IntoView {
                     let description = desc_input.get();
                     let body = body_md.get();
                     let published = is_published.get();
+                    let raw_tags = tags_input.get();
+                    let tags = if raw_tags.trim().is_empty() {
+                        None
+                    } else {
+                        Some(raw_tags)
+                    };
                     if let Some(id) = editing_id.get() {
                         update_action.dispatch(api::UpdateArticle { id, slug, title, description, body, published, tags });
                         set_editing_id.set(None);
@@ -797,6 +803,57 @@ pub fn AdminBooks() -> impl IntoView {
     let delete_action = create_server_action::<api::DeleteBook>();
 
     let (editing_id, set_editing_id) = create_signal(Option::<String>::None);
+    let (selected_book, set_selected_book) = create_signal(String::new());
+    let (chapter_slug_in, set_chapter_slug_in) = create_signal(String::new());
+    let (chapter_md_in, set_chapter_md_in) = create_signal(String::new());
+    let (chapter_version, set_chapter_version) = create_signal(0u32);
+
+    let manifest_res = create_resource(
+        move || (selected_book.get(), chapter_version.get()),
+        |(slug, _)| async move {
+            if slug.is_empty() {
+                None
+            } else {
+                api::get_book_manifest(slug).await.ok()
+            }
+        },
+    );
+
+    let load_chapter_action = create_action(|(book, ch): &(String, String)| {
+        let b = book.clone();
+        let c = ch.clone();
+        async move { api::get_book_chapter_markdown(b, c).await }
+    });
+    let save_chapter_action = create_action(|(book, ch, md): &(String, String, String)| {
+        let b = book.clone();
+        let c = ch.clone();
+        let m = md.clone();
+        async move { api::save_book_chapter_markdown(b, c, m).await }
+    });
+    let delete_chapter_action = create_action(|(book, ch): &(String, String)| {
+        let b = book.clone();
+        let c = ch.clone();
+        async move { api::delete_book_chapter(b, c).await }
+    });
+
+    create_effect(move |_| {
+        if let Some(Ok(md)) = load_chapter_action.value().get() {
+            set_chapter_md_in.set(md);
+        }
+    });
+    create_effect(move |_| {
+        if let Some(Ok(())) = save_chapter_action.value().get() {
+            set_chapter_version.update(|v| *v += 1);
+        }
+    });
+    create_effect(move |_| {
+        if let Some(Ok(())) = delete_chapter_action.value().get() {
+            set_chapter_slug_in.set(String::new());
+            set_chapter_md_in.set(String::new());
+            set_chapter_version.update(|v| *v += 1);
+        }
+    });
+
     let (slug_in, set_slug_in) = create_signal(String::new());
     let (title_in, set_title_in) = create_signal(String::new());
     let (desc_in, set_desc_in) = create_signal(String::new());
@@ -920,6 +977,139 @@ pub fn AdminBooks() -> impl IntoView {
                         </Suspense>
                     </table>
                 </div>
+            </div>
+
+            <div class="admin-card glass-panel">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem; flex-wrap: wrap; gap: 0.75rem;">
+                    <h2 class="admin-card-title" style="margin-bottom: 0;">"Book Chapter Markdown Studio"</h2>
+                    <select
+                        class="form-input"
+                        style="max-width: 300px;"
+                        on:change=move |ev| {
+                            set_selected_book.set(event_target_value(&ev));
+                            set_chapter_slug_in.set(String::new());
+                            set_chapter_md_in.set(String::new());
+                        }
+                    >
+                        <option value="">"-- Select a book to edit chapters --"</option>
+                        {move || books_res.get().map(|items| {
+                            items.into_iter().map(|b| {
+                                let s = b.slug.clone();
+                                view! { <option value=s>{b.title}</option> }
+                            }).collect_view()
+                        })}
+                    </select>
+                </div>
+
+                <Show
+                    when=move || !selected_book.get().is_empty()
+                    fallback=move || view! {
+                        <p class="text-muted text-sm">"Choose a book above to browse, create, edit, or delete its Markdown chapters and automatically sync book.ron."</p>
+                    }
+                >
+                    <div class="chapter-studio-grid">
+                        <div class="chapter-list-panel">
+                            <button
+                                type="button"
+                                class="btn btn-secondary"
+                                style="margin-bottom: 0.5rem; width: 100%;"
+                                on:click=move |_| {
+                                    set_chapter_slug_in.set(String::new());
+                                    set_chapter_md_in.set("---
+title: "New Chapter"
+---
+
+# New Chapter
+".to_string());
+                                }
+                            >"+ New Chapter"</button>
+                            <Suspense fallback=move || view! { <p class="text-muted text-sm">"Loading chapters..."</p> }>
+                                {move || manifest_res.get().flatten().map(|meta| {
+                                    meta.chapters.into_iter().map(|ch| {
+                                        let ch_click = ch.clone();
+                                        let ch_active = ch.clone();
+                                        view! {
+                                            <button
+                                                type="button"
+                                                class=move || if chapter_slug_in.get() == ch_active { "chapter-list-btn active" } else { "chapter-list-btn" }
+                                                on:click=move |_| {
+                                                    let b = selected_book.get_untracked();
+                                                    set_chapter_slug_in.set(ch_click.clone());
+                                                    load_chapter_action.dispatch((b, ch_click.clone()));
+                                                }
+                                            >
+                                                <span>{ch}</span>
+                                            </button>
+                                        }
+                                    }).collect_view()
+                                })}
+                            </Suspense>
+                        </div>
+
+                        <div>
+                            <div class="form-group" style="margin-bottom: 1rem;">
+                                <label class="form-label">"Chapter Slug (e.g. 01-getting-started)"</label>
+                                <input
+                                    type="text"
+                                    class="form-input font-mono"
+                                    placeholder="01-getting-started"
+                                    prop:value=chapter_slug_in
+                                    on:input=move |ev| set_chapter_slug_in.set(event_target_value(&ev))
+                                />
+                            </div>
+                            <div class="form-group" style="margin-bottom: 1rem;">
+                                <label class="form-label">"Chapter Markdown"</label>
+                                <textarea
+                                    class="form-input font-mono"
+                                    rows="16"
+                                    style="font-size: 0.85rem;"
+                                    prop:value=chapter_md_in
+                                    on:input=move |ev| set_chapter_md_in.set(event_target_value(&ev))
+                                ></textarea>
+                            </div>
+                            <div style="display: flex; gap: 0.75rem; flex-wrap: wrap;">
+                                <button
+                                    type="button"
+                                    class="glass-button btn-primary"
+                                    disabled=save_chapter_action.pending()
+                                    on:click=move |_| {
+                                        let b = selected_book.get_untracked();
+                                        let c = chapter_slug_in.get_untracked();
+                                        let m = chapter_md_in.get_untracked();
+                                        if !b.is_empty() && !c.trim().is_empty() {
+                                            save_chapter_action.dispatch((b, c.trim().to_string(), m));
+                                        }
+                                    }
+                                >
+                                    {move || if save_chapter_action.pending().get() { "Saving Chapter..." } else { "Save Chapter" }}
+                                </button>
+                                <button
+                                    type="button"
+                                    class="btn btn-secondary"
+                                    style="color: var(--color-danger, #f87171);"
+                                    disabled=delete_chapter_action.pending()
+                                    on:click=move |_| {
+                                        let b = selected_book.get_untracked();
+                                        let c = chapter_slug_in.get_untracked();
+                                        if !b.is_empty() && !c.trim().is_empty() {
+                                            delete_chapter_action.dispatch((b, c.trim().to_string()));
+                                        }
+                                    }
+                                >
+                                    "Delete Chapter"
+                                </button>
+                            </div>
+                            {move || save_chapter_action.value().get().map(|res| match res {
+                                Ok(_) => view! { <p class="form-success mt-4">"Chapter saved and search index refreshed."</p> }.into_view(),
+                                Err(e) => view! { <p class="form-error mt-4">{e.to_string()}</p> }.into_view(),
+                            })}
+                            {move || delete_chapter_action.value().get().map(|res| match res {
+                                Ok(_) => view! { <p class="form-success mt-4">"Chapter deleted."</p> }.into_view(),
+                                Err(e) => view! { <p class="form-error mt-4">{e.to_string()}</p> }.into_view(),
+                            })}
+                        </div>
+                    </div>
+                </Show>
             </div>
         </div>
     }
@@ -1191,6 +1381,173 @@ pub fn AdminMessages() -> impl IntoView {
                         </Suspense>
                     </table>
                 </div>
+            </div>
+        </div>
+    }
+}
+
+
+#[component]
+pub fn AdminMedia() -> impl IntoView {
+    let (media_version, set_media_version) = create_signal(0u32);
+    let (upload_status, set_upload_status) = create_signal(Option::<Result<String, String>>::None);
+    let (copied_file, set_copied_file) = create_signal(Option::<String>::None);
+
+    let upload_action = create_action(|(filename, data_base64): &(String, String)| {
+        let f = filename.clone();
+        let d = data_base64.clone();
+        async move { api::upload_media(f, d).await }
+    });
+
+    let delete_action = create_action(|filename: &String| {
+        let f = filename.clone();
+        async move { api::delete_media(f).await }
+    });
+
+    create_effect(move |_| {
+        if let Some(res) = upload_action.value().get() {
+            match res {
+                Ok(url) => {
+                    set_upload_status.set(Some(Ok(format!("Uploaded to {}", url))));
+                    set_media_version.update(|v| *v += 1);
+                }
+                Err(e) => set_upload_status.set(Some(Err(e.to_string()))),
+            }
+        }
+    });
+
+    create_effect(move |_| {
+        if let Some(Ok(())) = delete_action.value().get() {
+            set_media_version.update(|v| *v += 1);
+        }
+    });
+
+    let media_res = create_resource(
+        move || media_version.get(),
+        |_| async move { api::list_media().await.unwrap_or_default() },
+    );
+
+    let on_file_change = move |ev: web_sys::Event| {
+        #[cfg(not(feature = "ssr"))]
+        {
+            use wasm_bindgen::closure::Closure;
+            use wasm_bindgen::JsCast;
+
+            if let Some(input) = ev
+                .target()
+                .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+            {
+                if let Some(files) = input.files() {
+                    if let Some(file) = files.get(0) {
+                        let filename = file.name();
+                        if let Ok(reader) = web_sys::FileReader::new() {
+                            let reader_clone = reader.clone();
+                            let onload = Closure::wrap(Box::new(move |_e: web_sys::Event| {
+                                if let Ok(result) = reader_clone.result() {
+                                    if let Some(data_url) = result.as_string() {
+                                        let b64 = data_url
+                                            .split_once(',')
+                                            .map(|(_, payload)| payload.to_string())
+                                            .unwrap_or(data_url);
+                                        upload_action.dispatch((filename.clone(), b64));
+                                    }
+                                }
+                            }) as Box<dyn FnMut(web_sys::Event)>);
+                            reader.set_onload(Some(onload.as_ref().unchecked_ref()));
+                            onload.forget();
+                            let _ = reader.read_as_data_url(&file);
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(feature = "ssr")]
+        {
+            let _ = ev;
+        }
+    };
+
+    view! {
+        <div class="animate-in fade-in">
+            <h1 class="admin-page-title">"Media Library"</h1>
+
+            <div class="admin-card glass-panel" style="margin-bottom: 1.5rem;">
+                <h2 class="admin-card-title">"Upload Asset (WebP / PNG / JPG / SVG)"</h2>
+                <p class="text-muted mb-6">"Upload images directly to your local media library. Raster images are automatically optimized on the server."</p>
+                <input
+                    type="file"
+                    accept="image/*"
+                    class="form-input"
+                    on:change=on_file_change
+                />
+                {move || upload_status.get().map(|res| match res {
+                    Ok(msg) => view! { <p class="form-success mt-4">{msg}</p> }.into_view(),
+                    Err(err) => view! { <p class="form-error mt-4">{err}</p> }.into_view(),
+                })}
+            </div>
+
+            <div class="admin-card glass-panel">
+                <h2 class="admin-card-title">"Uploaded Assets"</h2>
+                <Suspense fallback=move || view! { <p class="text-muted">"Loading media library..."</p> }>
+                    {move || media_res.get().map(|items| {
+                        if items.is_empty() {
+                            view! { <p class="text-muted">"No media files uploaded yet."</p> }.into_view()
+                        } else {
+                            view! {
+                                <div class="media-grid">
+                                    {items.into_iter().map(|name| {
+                                        let url = format!("/uploads/{}", name);
+                                        let md_snippet = format!("![{}](/uploads/{})", name, name);
+                                        let name_copy = name.clone();
+                                        let name_del = name.clone();
+                                        let name_check = name.clone();
+                                        view! {
+                                            <div class="media-item-card">
+                                                <div class="media-thumb-wrap">
+                                                    <img src=url alt=name.clone() class="media-thumb" loading="lazy"/>
+                                                </div>
+                                                <div class="media-item-meta">
+                                                    <span class="media-filename">{name}</span>
+                                                    <div class="media-actions">
+                                                        <button
+                                                            type="button"
+                                                            class="text-link"
+                                                            on:click=move |_| {
+                                                                #[cfg(not(feature = "ssr"))]
+                                                                {
+                                                                    if let Some(win) = web_sys::window() {
+                                                                        let _ = win.navigator().clipboard().write_text(&md_snippet);
+                                                                    }
+                                                                }
+                                                                #[cfg(feature = "ssr")]
+                                                                {
+                                                                    let _ = &md_snippet;
+                                                                }
+                                                                set_copied_file.set(Some(name_copy.clone()));
+                                                            }
+                                                        >
+                                                            {move || if copied_file.get().as_deref() == Some(name_check.as_str()) {
+                                                                "Copied MD!"
+                                                            } else {
+                                                                "Copy MD"
+                                                            }}
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            class="text-link"
+                                                            style="color: var(--color-danger, #f87171);"
+                                                            on:click=move |_| delete_action.dispatch(name_del.clone())
+                                                        >"Delete"</button>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        }
+                                    }).collect_view()}
+                                </div>
+                            }.into_view()
+                        }
+                    })}
+                </Suspense>
             </div>
         </div>
     }
