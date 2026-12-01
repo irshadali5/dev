@@ -22,9 +22,10 @@ pub async fn add_timeline_item(item_type: String, title: String, organization: S
         verify_admin().await?;
         use database::repositories::PortfolioRepository;
         let conn = expect_context::<database::DatabaseConnection>();
-        let repo = PortfolioRepository::new(conn);
+        let repo = PortfolioRepository::new(conn.clone());
         repo.add_timeline_item(&item_type, &title, &organization, &period, &description, order_index)
             .await.map_err(|e| ServerFnError::new(e.to_string()))?;
+        invalidate_and_reindex(conn, "add_timeline_item", &title).await;
         Ok(())
     }
     #[cfg(not(feature = "ssr"))]
@@ -40,9 +41,10 @@ pub async fn delete_timeline_item(id: String) -> Result<(), ServerFnError> {
         verify_admin().await?;
         use database::repositories::PortfolioRepository;
         let conn = expect_context::<database::DatabaseConnection>();
-        let repo = PortfolioRepository::new(conn);
+        let repo = PortfolioRepository::new(conn.clone());
         let uuid = uuid::Uuid::parse_str(&id).map_err(|e| ServerFnError::new(e.to_string()))?;
         repo.delete_timeline_item(uuid).await.map_err(|e| ServerFnError::new(e.to_string()))?;
+        invalidate_and_reindex(conn, "delete_timeline_item", &id).await;
         Ok(())
     }
     #[cfg(not(feature = "ssr"))]
@@ -59,9 +61,10 @@ pub async fn add_skill(category: String, name: String, order_index: i32) -> Resu
         verify_admin().await?;
         use database::repositories::PortfolioRepository;
         let conn = expect_context::<database::DatabaseConnection>();
-        let repo = PortfolioRepository::new(conn);
+        let repo = PortfolioRepository::new(conn.clone());
         repo.add_skill(&category, &name, order_index)
             .await.map_err(|e| ServerFnError::new(e.to_string()))?;
+        invalidate_and_reindex(conn, "add_skill", &name).await;
         Ok(())
     }
     #[cfg(not(feature = "ssr"))]
@@ -77,9 +80,10 @@ pub async fn delete_skill(id: String) -> Result<(), ServerFnError> {
         verify_admin().await?;
         use database::repositories::PortfolioRepository;
         let conn = expect_context::<database::DatabaseConnection>();
-        let repo = PortfolioRepository::new(conn);
+        let repo = PortfolioRepository::new(conn.clone());
         let uuid = uuid::Uuid::parse_str(&id).map_err(|e| ServerFnError::new(e.to_string()))?;
         repo.delete_skill(uuid).await.map_err(|e| ServerFnError::new(e.to_string()))?;
+        invalidate_and_reindex(conn, "delete_skill", &id).await;
         Ok(())
     }
     #[cfg(not(feature = "ssr"))]
@@ -127,7 +131,7 @@ pub async fn delete_project(id: String) -> Result<(), ServerFnError> {
 }
 
 #[server(AddArticle, "/api")]
-pub async fn add_article(slug: String, title: String, description: String, body: String, published: bool) -> Result<(), ServerFnError> {
+pub async fn add_article(slug: String, title: String, description: String, body: String, published: bool, tags: Option<String>) -> Result<(), ServerFnError> {
     #[cfg(feature = "ssr")]
     {
         verify_admin().await?;
@@ -149,7 +153,13 @@ pub async fn add_article(slug: String, title: String, description: String, body:
             slug.trim().to_string()
         };
         let html_body = markdown::MarkdownService::parse_to_html(&body);
-        repo.add_article(&final_slug, &title, &description, &html_body, published, author_id)
+        let parsed_tags: Vec<String> = tags
+            .unwrap_or_default()
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        repo.add_article_with_tags(&final_slug, &title, &description, &html_body, published, author_id, &parsed_tags)
             .await.map_err(|e| ServerFnError::new(e.to_string()))?;
         invalidate_and_reindex(conn, "add_article", &final_slug).await;
         Ok(())
@@ -238,7 +248,7 @@ pub async fn get_admin_articles() -> Result<Vec<Article>, ServerFnError> {
 }
 
 #[server(UpdateArticle, "/api")]
-pub async fn update_article(id: String, slug: String, title: String, description: String, body: String, published: bool) -> Result<(), ServerFnError> {
+pub async fn update_article(id: String, slug: String, title: String, description: String, body: String, published: bool, tags: Option<String>) -> Result<(), ServerFnError> {
     #[cfg(feature = "ssr")]
     {
         verify_admin().await?;
@@ -247,7 +257,13 @@ pub async fn update_article(id: String, slug: String, title: String, description
         let repo = ArticleRepository::new(conn.clone());
         let uuid = uuid::Uuid::parse_str(&id).map_err(|e| ServerFnError::new(e.to_string()))?;
         let html_body = markdown::MarkdownService::parse_to_html(&body);
-        repo.update_article(uuid, &slug, &title, &description, &html_body, published)
+        let parsed_tags: Option<Vec<String>> = tags.map(|raw| {
+            raw.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        });
+        repo.update_article_with_tags(uuid, &slug, &title, &description, &html_body, published, parsed_tags.as_deref())
             .await.map_err(|e| ServerFnError::new(e.to_string()))?;
         invalidate_and_reindex(conn, "update_article", &slug).await;
         Ok(())
@@ -653,6 +669,289 @@ pub async fn toggle_article_published(id: String, published: bool) -> Result<(),
     #[cfg(not(feature = "ssr"))]
     {
         let _ = (id, published);
+        unreachable!()
+    }
+}
+
+#[cfg(feature = "ssr")]
+#[derive(serde::Serialize)]
+struct ContentSnapshot {
+    exported_at: String,
+    articles: Vec<domain::models::Article>,
+    projects: Vec<domain::models::Project>,
+    books: Vec<domain::models::Book>,
+    skills: Vec<domain::models::Skill>,
+    timeline: Vec<domain::models::TimelineItem>,
+    comments: Vec<domain::models::ArticleComment>,
+    contact_messages: Vec<domain::models::ContactMessage>,
+    newsletter_subscribers: Vec<domain::models::NewsletterSubscriber>,
+}
+
+#[server(ExportContentRon, "/api")]
+pub async fn export_content_ron() -> Result<String, ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        use database::repositories::{
+            ArticleRepository, BookRepository, CommentRepository, ContactRepository,
+            NewsletterRepository, PortfolioRepository, ProjectRepository,
+        };
+
+        let conn = expect_context::<database::DatabaseConnection>();
+        let snapshot = ContentSnapshot {
+            exported_at: chrono::Utc::now().to_rfc3339(),
+            articles: ArticleRepository::new(conn.clone()).get_all_articles().await.unwrap_or_default(),
+            projects: ProjectRepository::new(conn.clone()).get_all_projects().await.unwrap_or_default(),
+            books: BookRepository::new(conn.clone()).get_all_books().await.unwrap_or_default(),
+            skills: PortfolioRepository::new(conn.clone()).get_skills().await.unwrap_or_default(),
+            timeline: PortfolioRepository::new(conn.clone()).get_timeline_items().await.unwrap_or_default(),
+            comments: CommentRepository::new(conn.clone()).get_all_comments().await.unwrap_or_default(),
+            contact_messages: ContactRepository::new(conn.clone()).get_messages().await.unwrap_or_default(),
+            newsletter_subscribers: NewsletterRepository::new(conn.clone()).get_subscribers().await.unwrap_or_default(),
+        };
+
+        let audit_repo = database::repositories::AuditRepository::new(conn);
+        let _ = audit_repo
+            .record_event("export_content_ron", "full_snapshot", "success")
+            .await;
+
+        ron::ser::to_string_pretty(&snapshot, ron::ser::PrettyConfig::default())
+            .map_err(|e| ServerFnError::new(e.to_string()))
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        unreachable!()
+    }
+}
+
+#[server(UpdateTimelineItem, "/api")]
+pub async fn update_timeline_item(
+    id: String,
+    item_type: String,
+    title: String,
+    organization: String,
+    period: String,
+    description: String,
+    order_index: i32,
+) -> Result<(), ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        use database::repositories::PortfolioRepository;
+        let conn = expect_context::<database::DatabaseConnection>();
+        let repo = PortfolioRepository::new(conn.clone());
+        let uuid = uuid::Uuid::parse_str(&id).map_err(|e| ServerFnError::new(e.to_string()))?;
+        repo.update_timeline_item(
+            uuid,
+            &item_type,
+            &title,
+            &organization,
+            &period,
+            &description,
+            order_index,
+        )
+        .await
+        .map_err(|e| ServerFnError::new(e.to_string()))?;
+        invalidate_and_reindex(conn, "update_timeline_item", &title).await;
+        Ok(())
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = (id, item_type, title, organization, period, description, order_index);
+        unreachable!()
+    }
+}
+
+#[server(UpdateSkill, "/api")]
+pub async fn update_skill(
+    id: String,
+    category: String,
+    name: String,
+    order_index: i32,
+) -> Result<(), ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        use database::repositories::PortfolioRepository;
+        let conn = expect_context::<database::DatabaseConnection>();
+        let repo = PortfolioRepository::new(conn.clone());
+        let uuid = uuid::Uuid::parse_str(&id).map_err(|e| ServerFnError::new(e.to_string()))?;
+        repo.update_skill(uuid, &category, &name, order_index)
+            .await
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        invalidate_and_reindex(conn, "update_skill", &name).await;
+        Ok(())
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = (id, category, name, order_index);
+        unreachable!()
+    }
+}
+
+#[server(GetSiteConfigRon, "/api")]
+pub async fn get_site_config_ron() -> Result<String, ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        let path = std::path::Path::new("content/site_config.ron");
+        if path.exists() {
+            std::fs::read_to_string(path).map_err(|e| ServerFnError::new(e.to_string()))
+        } else {
+            let cfg = config::SiteConfig::default();
+            ron::ser::to_string_pretty(&cfg, ron::ser::PrettyConfig::default())
+                .map_err(|e| ServerFnError::new(e.to_string()))
+        }
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        unreachable!()
+    }
+}
+
+#[server(UpdateSiteConfigRon, "/api")]
+pub async fn update_site_config_ron(ron_content: String) -> Result<(), ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        // Validate RON against SiteConfig schema before writing so malformed edits never break the site.
+        let parsed: config::SiteConfig = ron::from_str(&ron_content)
+            .map_err(|e| ServerFnError::new(format!("Invalid SiteConfig RON: {}", e)))?;
+        let pretty = ron::ser::to_string_pretty(&parsed, ron::ser::PrettyConfig::default())
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        std::fs::create_dir_all("content").map_err(|e| ServerFnError::new(e.to_string()))?;
+        std::fs::write("content/site_config.ron", pretty)
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let conn = expect_context::<database::DatabaseConnection>();
+        invalidate_and_reindex(conn, "update_site_config", "content/site_config.ron").await;
+        Ok(())
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = ron_content;
+        unreachable!()
+    }
+}
+
+#[server(GetAboutMarkdown, "/api")]
+pub async fn get_about_markdown() -> Result<String, ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        let path = std::path::Path::new("content/about.md");
+        if path.exists() {
+            std::fs::read_to_string(path).map_err(|e| ServerFnError::new(e.to_string()))
+        } else {
+            Ok(String::new())
+        }
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        unreachable!()
+    }
+}
+
+#[server(UpdateAboutMarkdown, "/api")]
+pub async fn update_about_markdown(markdown_content: String) -> Result<(), ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        std::fs::create_dir_all("content").map_err(|e| ServerFnError::new(e.to_string()))?;
+        std::fs::write("content/about.md", &markdown_content)
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let conn = expect_context::<database::DatabaseConnection>();
+        invalidate_and_reindex(conn, "update_about_markdown", "content/about.md").await;
+        Ok(())
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = markdown_content;
+        unreachable!()
+    }
+}
+
+#[server(GetHomeConfigRon, "/api")]
+pub async fn get_home_config_ron() -> Result<String, ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        let path = std::path::Path::new("content/home.ron");
+        if path.exists() {
+            std::fs::read_to_string(path).map_err(|e| ServerFnError::new(e.to_string()))
+        } else {
+            let cfg = domain::models::HomeConfig::default();
+            ron::ser::to_string_pretty(&cfg, ron::ser::PrettyConfig::default())
+                .map_err(|e| ServerFnError::new(e.to_string()))
+        }
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        unreachable!()
+    }
+}
+
+#[server(UpdateHomeConfigRon, "/api")]
+pub async fn update_home_config_ron(ron_content: String) -> Result<(), ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        let parsed: domain::models::HomeConfig = ron::from_str(&ron_content)
+            .map_err(|e| ServerFnError::new(format!("Invalid HomeConfig RON: {}", e)))?;
+        let pretty = ron::ser::to_string_pretty(&parsed, ron::ser::PrettyConfig::default())
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        std::fs::create_dir_all("content").map_err(|e| ServerFnError::new(e.to_string()))?;
+        std::fs::write("content/home.ron", pretty)
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let conn = expect_context::<database::DatabaseConnection>();
+        invalidate_and_reindex(conn, "update_home_config", "content/home.ron").await;
+        Ok(())
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = ron_content;
+        unreachable!()
+    }
+}
+
+#[server(GetUsesConfigRon, "/api")]
+pub async fn get_uses_config_ron() -> Result<String, ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        let path = std::path::Path::new("content/uses.ron");
+        if path.exists() {
+            std::fs::read_to_string(path).map_err(|e| ServerFnError::new(e.to_string()))
+        } else {
+            let cfg = domain::models::UsesConfig::default();
+            ron::ser::to_string_pretty(&cfg, ron::ser::PrettyConfig::default())
+                .map_err(|e| ServerFnError::new(e.to_string()))
+        }
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        unreachable!()
+    }
+}
+
+#[server(UpdateUsesConfigRon, "/api")]
+pub async fn update_uses_config_ron(ron_content: String) -> Result<(), ServerFnError> {
+    #[cfg(feature = "ssr")]
+    {
+        verify_admin().await?;
+        let parsed: domain::models::UsesConfig = ron::from_str(&ron_content)
+            .map_err(|e| ServerFnError::new(format!("Invalid UsesConfig RON: {}", e)))?;
+        let pretty = ron::ser::to_string_pretty(&parsed, ron::ser::PrettyConfig::default())
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        std::fs::create_dir_all("content").map_err(|e| ServerFnError::new(e.to_string()))?;
+        std::fs::write("content/uses.ron", pretty)
+            .map_err(|e| ServerFnError::new(e.to_string()))?;
+        let conn = expect_context::<database::DatabaseConnection>();
+        invalidate_and_reindex(conn, "update_uses_config", "content/uses.ron").await;
+        Ok(())
+    }
+    #[cfg(not(feature = "ssr"))]
+    {
+        let _ = ron_content;
         unreachable!()
     }
 }
