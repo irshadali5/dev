@@ -18,9 +18,19 @@ impl DatabaseConnection {
     }
 }
 
-pub async fn get_db(db_path: &str) -> Result<DatabaseConnection, Box<dyn std::error::Error + Send + Sync>> {
+/// Escapes a SQL string literal value by stripping NUL bytes and doubling single quotes.
+pub(crate) fn sql_escape(val: &str) -> String {
+    val.replace('\0', "").replace('\'', "''")
+}
+
+pub async fn get_db(
+    db_path: &str,
+) -> Result<DatabaseConnection, Box<dyn std::error::Error + Send + Sync>> {
     let normalized_path = db_path.trim();
-    let db = if normalized_path == ":memory:" || normalized_path == "memory://" || normalized_path.is_empty() {
+    let db = if normalized_path == ":memory:"
+        || normalized_path == "memory://"
+        || normalized_path.is_empty()
+    {
         Database::open_in_memory()?
     } else {
         // Strip legacy sqlite schemes if present
@@ -38,7 +48,7 @@ pub async fn get_db(db_path: &str) -> Result<DatabaseConnection, Box<dyn std::er
         let path_obj = std::path::Path::new(clean_path);
         if let Some(parent) = path_obj.parent() {
             if !parent.as_os_str().is_empty() {
-                let _ = std::fs::create_dir_all(parent);
+                std::fs::create_dir_all(parent)?;
             }
         }
 
@@ -58,10 +68,12 @@ pub fn get_in_memory_db() -> Result<DatabaseConnection, Box<dyn std::error::Erro
     Ok(conn)
 }
 
-fn init_schema(conn: &DatabaseConnection) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+fn init_schema(
+    conn: &DatabaseConnection,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let db = conn.inner();
 
-    db.execute(
+    let statements = [
         "CREATE TABLE IF NOT EXISTS articles (
             row_id INTEGER PRIMARY KEY AUTO_INCREMENT,
             id TEXT NOT NULL,
@@ -75,10 +87,6 @@ fn init_schema(conn: &DatabaseConnection) -> Result<(), Box<dyn std::error::Erro
             updated_at TEXT NOT NULL,
             tags TEXT
         )",
-        (),
-    )?;
-
-    db.execute(
         "CREATE TABLE IF NOT EXISTS projects (
             row_id INTEGER PRIMARY KEY AUTO_INCREMENT,
             id TEXT NOT NULL,
@@ -91,10 +99,6 @@ fn init_schema(conn: &DatabaseConnection) -> Result<(), Box<dyn std::error::Erro
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         )",
-        (),
-    )?;
-
-    db.execute(
         "CREATE TABLE IF NOT EXISTS books (
             row_id INTEGER PRIMARY KEY AUTO_INCREMENT,
             id TEXT NOT NULL,
@@ -105,10 +109,6 @@ fn init_schema(conn: &DatabaseConnection) -> Result<(), Box<dyn std::error::Erro
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         )",
-        (),
-    )?;
-
-    db.execute(
         "CREATE TABLE IF NOT EXISTS timeline_items (
             row_id INTEGER PRIMARY KEY AUTO_INCREMENT,
             id TEXT NOT NULL,
@@ -121,10 +121,6 @@ fn init_schema(conn: &DatabaseConnection) -> Result<(), Box<dyn std::error::Erro
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         )",
-        (),
-    )?;
-
-    db.execute(
         "CREATE TABLE IF NOT EXISTS skills (
             row_id INTEGER PRIMARY KEY AUTO_INCREMENT,
             id TEXT NOT NULL,
@@ -134,10 +130,6 @@ fn init_schema(conn: &DatabaseConnection) -> Result<(), Box<dyn std::error::Erro
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         )",
-        (),
-    )?;
-
-    db.execute(
         "CREATE TABLE IF NOT EXISTS contact_messages (
             row_id INTEGER PRIMARY KEY AUTO_INCREMENT,
             id TEXT NOT NULL,
@@ -147,10 +139,6 @@ fn init_schema(conn: &DatabaseConnection) -> Result<(), Box<dyn std::error::Erro
             is_read INTEGER NOT NULL,
             created_at TEXT NOT NULL
         )",
-        (),
-    )?;
-
-    db.execute(
         "CREATE TABLE IF NOT EXISTS newsletter_subscribers (
             row_id INTEGER PRIMARY KEY AUTO_INCREMENT,
             id TEXT NOT NULL,
@@ -158,10 +146,6 @@ fn init_schema(conn: &DatabaseConnection) -> Result<(), Box<dyn std::error::Erro
             is_active INTEGER NOT NULL,
             subscribed_at TEXT NOT NULL
         )",
-        (),
-    )?;
-
-    db.execute(
         "CREATE TABLE IF NOT EXISTS page_views (
             row_id INTEGER PRIMARY KEY AUTO_INCREMENT,
             id TEXT NOT NULL,
@@ -169,10 +153,6 @@ fn init_schema(conn: &DatabaseConnection) -> Result<(), Box<dyn std::error::Erro
             view_count INTEGER NOT NULL,
             last_viewed_at TEXT NOT NULL
         )",
-        (),
-    )?;
-
-    db.execute(
         "CREATE TABLE IF NOT EXISTS users (
             row_id INTEGER PRIMARY KEY AUTO_INCREMENT,
             id TEXT NOT NULL,
@@ -182,19 +162,11 @@ fn init_schema(conn: &DatabaseConnection) -> Result<(), Box<dyn std::error::Erro
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         )",
-        (),
-    )?;
-
-    db.execute(
         "CREATE TABLE IF NOT EXISTS article_likes (
             row_id INTEGER PRIMARY KEY AUTO_INCREMENT,
             slug TEXT NOT NULL,
             likes_count INTEGER NOT NULL
         )",
-        (),
-    )?;
-
-    db.execute(
         "CREATE TABLE IF NOT EXISTS article_comments (
             row_id INTEGER PRIMARY KEY AUTO_INCREMENT,
             id TEXT NOT NULL,
@@ -205,8 +177,11 @@ fn init_schema(conn: &DatabaseConnection) -> Result<(), Box<dyn std::error::Erro
             approved INTEGER NOT NULL,
             created_at TEXT NOT NULL
         )",
-        (),
-    )?;
+    ];
+
+    for ddl in statements {
+        db.execute(ddl, ())?;
+    }
 
     seed_initial_data(conn)?;
 
@@ -254,36 +229,38 @@ fn load_resume_seed() -> Option<ResumeSeedData> {
     None
 }
 
-fn seed_initial_data(conn: &DatabaseConnection) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+fn table_row_count(db: &Database, table: &str) -> i64 {
+    let sql = format!("SELECT count(*) FROM {}", table);
+    match db.query(&sql, ()) {
+        Ok(mut rows) => rows
+            .next()
+            .and_then(|r| r.ok())
+            .and_then(|row| row.get::<i64>(0).ok())
+            .unwrap_or(0),
+        Err(_) => 0,
+    }
+}
+
+fn seed_initial_data(
+    conn: &DatabaseConnection,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let db = conn.inner();
     let Some(seed) = load_resume_seed() else {
         return Ok(());
     };
 
-    // Check if timeline_items is empty
-    let timeline_count = match db.query("SELECT count(*) FROM timeline_items", ()) {
-        Ok(mut rows) => {
-            if let Some(Ok(row)) = rows.next() {
-                row.get::<i64>(0).unwrap_or(0)
-            } else {
-                0
-            }
-        }
-        Err(_) => 0,
-    };
-
-    if timeline_count == 0 {
+    if table_row_count(db, "timeline_items") == 0 {
         let now = chrono::Utc::now().to_rfc3339();
         for item in &seed.timeline {
             let id = uuid::Uuid::new_v4().to_string();
             let sql = format!(
                 "INSERT INTO timeline_items (id, item_type, title, organization, period, description, order_index, created_at, updated_at) VALUES ('{}', '{}', '{}', '{}', '{}', '{}', {}, '{}', '{}')",
                 id,
-                item.item_type.replace('\'', "''"),
-                item.title.replace('\'', "''"),
-                item.organization.replace('\'', "''"),
-                item.period.replace('\'', "''"),
-                item.description.replace('\'', "''"),
+                sql_escape(&item.item_type),
+                sql_escape(&item.title),
+                sql_escape(&item.organization),
+                sql_escape(&item.period),
+                sql_escape(&item.description),
                 item.order_index,
                 now,
                 now
@@ -292,27 +269,15 @@ fn seed_initial_data(conn: &DatabaseConnection) -> Result<(), Box<dyn std::error
         }
     }
 
-    // Check if skills is empty
-    let skills_count = match db.query("SELECT count(*) FROM skills", ()) {
-        Ok(mut rows) => {
-            if let Some(Ok(row)) = rows.next() {
-                row.get::<i64>(0).unwrap_or(0)
-            } else {
-                0
-            }
-        }
-        Err(_) => 0,
-    };
-
-    if skills_count == 0 {
+    if table_row_count(db, "skills") == 0 {
         let now = chrono::Utc::now().to_rfc3339();
         for skill in &seed.skills {
             let id = uuid::Uuid::new_v4().to_string();
             let sql = format!(
                 "INSERT INTO skills (id, category, name, order_index, created_at, updated_at) VALUES ('{}', '{}', '{}', {}, '{}', '{}')",
                 id,
-                skill.category.replace('\'', "''"),
-                skill.name.replace('\'', "''"),
+                sql_escape(&skill.category),
+                sql_escape(&skill.name),
                 skill.order_index,
                 now,
                 now
@@ -330,21 +295,22 @@ mod tests {
 
     #[tokio::test]
     async fn test_get_db_dsn_normalization() {
+        let tmp = std::env::temp_dir().join(format!("stoolap_dsn_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("create temp test dir");
+
         let db_mem = get_db(":memory:").await;
         assert!(db_mem.is_ok());
 
-        let db_sqlite = get_db("sqlite:dev_site.db").await;
-        assert!(db_sqlite.is_ok());
+        let sqlite_path = format!("sqlite:{}", tmp.join("dev_site.db").display());
+        assert!(get_db(&sqlite_path).await.is_ok());
 
-        let db_plain = get_db("data/test_dsn.stoolap").await;
-        assert!(db_plain.is_ok());
+        let plain_path = tmp.join("test_dsn.stoolap");
+        assert!(get_db(plain_path.to_str().unwrap()).await.is_ok());
 
-        let db_file_uri = get_db("file://data/test_dsn_uri.stoolap").await;
-        assert!(db_file_uri.is_ok());
+        let file_uri = format!("file://{}", tmp.join("test_dsn_uri.stoolap").display());
+        assert!(get_db(&file_uri).await.is_ok());
 
-        // Cleanup
-        let _ = std::fs::remove_file("data/test_dsn.stoolap");
-        let _ = std::fs::remove_file("data/test_dsn_uri.stoolap");
-        let _ = std::fs::remove_file("dev_site.db");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
