@@ -79,7 +79,7 @@ A fast, content-driven personal publishing platform built in **100% safe Rust** 
 | **Configuration & Metadata** | RON (`ron` 0.8) |
 | **Markdown & Highlighting** | `pulldown-cmark`, `syntect` |
 | **Serialization & Caching** | `serde`, `serde_json`, `postcard`, `moka` |
-| **Authentication** | `argon2`, `jsonwebtoken` |
+| **Authentication** | `argon2`, `jsonwebtoken`, `webauthn-rs` (Passkeys) |
 | **Images & Feeds** | `image`, `webp`, `rss` |
 | **Reverse Proxy (Optional)** | Pingap (Cloudflare Pingora-based Rust proxy) |
 | **Containerization (Optional)** | Kiri / Docker (`Dockerfile`, `compose.yml`) |
@@ -105,7 +105,7 @@ The project is organized as a Cargo workspace with single-responsibility crates:
 | `markdown` | `pulldown-cmark` parser and `syntect` syntax highlighter |
 | `assets` | Startup image processing and WebP optimization pipeline |
 | `analytics` | Page view tracking and analytics aggregation |
-| `auth` | Argon2 password hashing and JWT token issuance/verification |
+| `auth` | Argon2 password hashing, JWT token issuance/verification, and WebAuthn/Passkey authentication |
 | `shared` | Cross-crate shared utilities and helpers |
 | `xtask` | Rust-native workspace automation (`check`, `doctor`, `stats`, `new-article`, `new-project`, `clean-index`, `sync-content`, `backup`, `restore`, `deploy`, `setup`) |
 | `hasher` | Standalone utility binary |
@@ -330,6 +330,6 @@ docker compose up -d
 
 - **Memory Safety**: `#![forbid(unsafe_code)]` enforced at the workspace level (`[workspace.lints.rust]`).
 - **Security Headers**: Responses include `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`, `Cross-Origin-Opener-Policy: same-origin`, `Strict-Transport-Security` (when `site_url` uses `https://`), and `X-Robots-Tag: noindex, nofollow` on `/admin` and `/login`.
-- **Authentication & Auditability**: Passwords hashed with **Argon2**; sessions authenticated via **JWT**; admin, comment, and contact actions recorded in `audit_logs`.
+- **Authentication & Auditability**: Passwords hashed with **Argon2**; sessions authenticated via **JWT** and **WebAuthn/Passkeys** (`webauthn-rs`); admin, comment, and contact actions recorded in `audit_logs`.
 - **Resilience & Limits**: 30-second request timeout returning `504 Gateway Timeout`, 8 MiB request body limit, thread-safe rate limiting, and in-memory circuit breakers for external upstream APIs.
 - **Caching & Compression**: Moka caching for filesystem articles, portfolio items, and feeds/sitemaps; `ETag`/`304` support on `/api/v1/*` endpoints; full `tower-http` response compression; and clean `SIGINT`/`SIGTERM` shutdown handling.
